@@ -1,0 +1,106 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" width="112" alt="Atajo">
+  </picture>
+</p>
+<h1 align="center">Atajo <a href="https://visox.tech">by Visox</a></h1>
+<p align="center">Win + Espacio, unas letras y Enter: abre cualquier aplicación de Windows sin soltar el teclado.</p>
+<p align="center"><a href="#inicio">Inicio rápido</a> · <a href="#galeria">Capturas</a> · <a href="#datos">Permisos y datos</a> · <a href="#desarrollo">Desarrollo</a> · <a href="https://github.com/visox-tech/atajo/releases/latest">Descargar</a></p>
+
+![Atajo abierto sobre el escritorio, con las aplicaciones más usadas y sus iconos](docs/images/portada.png)
+
+<a id="inicio"></a>
+
+## Inicio rápido
+
+Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.1.0-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File instalar.ps1
+```
+
+Lo copia a `%LOCALAPPDATA%\Programs\Atajo`, lo enciende y lo deja arrancando con Windows. No pide permisos de administrador. Pulsa **Win + Espacio** y escribe.
+
+El programa no está firmado, así que Windows puede mostrar un aviso al abrirlo. Si prefieres no confiar en el archivo, [compílalo tú](#desarrollo). Para quitarlo: el mismo comando con `-Quitar`.
+
+<a id="galeria"></a>
+
+## En acción
+
+### Escribe como te salga
+
+![Al escribir «clcu» aparece Calculadora](docs/images/buscar.png)
+
+Busca por nombre, por palabras (`stu cod`), por iniciales (`vsc`) y con letras faltantes (`clcu`). No importan los acentos. Sin escribir nada, muestra primero lo que más abres.
+
+### Cristal que sigue el fondo
+
+![La misma barra sobre un fondo claro, con el texto legible](docs/images/fondo-claro.png)
+
+El fondo se ve en vivo a través de la barra y se oscurece lo necesario para que el texto siempre se lea.
+
+| Tecla | Qué hace |
+|---|---|
+| `Win` + `Espacio` | Abre y cierra |
+| `↑` `↓` `Tab` `AvPág` `RePág` | Elige |
+| `Enter` o clic | Abre la aplicación |
+| `Esc` o clic fuera | Cierra |
+| `salir` + `Enter` | Apaga Atajo |
+
+Las capturas son de la aplicación real con una lista corta de programas de Windows.
+
+<a id="datos"></a>
+
+## Permisos y datos
+
+- **Teclado:** Windows reserva Win + Espacio, así que Atajo usa un gancho de teclado. Solo actúa ante esa combinación: no guarda ni envía lo que escribes. El código está en [`gancho`](src/main.rs).
+- **Cambio de idioma:** mientras está encendido, Win + Espacio no cambia la distribución del teclado.
+- **Pantalla:** lee lo que hay detrás de la barra solo mientras está abierta, para dibujar el cristal. No lo guarda.
+- **Datos:** en `%LOCALAPPDATA%\VisoxKit\Atajo` quedan la lista de aplicaciones y cuántas veces abres cada una. No usa internet.
+- **Capturas:** la barra no sale en capturas, grabaciones ni pantalla compartida.
+
+### Límites conocidos
+
+- No abre encima de ventanas ejecutadas como administrador.
+- No se ha probado con juegos que usan anti-cheat. Apágalo antes de jugar.
+- No se ha probado con monitores de escalas distintas.
+
+### Consumo
+
+Medido en un portátil con i5-13420H y otras aplicaciones abiertas, con 208 aplicaciones instaladas.
+
+| Medida | Resultado |
+|---|---|
+| Hasta verse en pantalla | 66 ms de mediana |
+| Cerrado | 0 % de CPU, 3 MB de memoria privada |
+| Abierto | 0,3 % de CPU con el fondo quieto, 5 % con movimiento detrás |
+
+<a id="desarrollo"></a>
+
+## Desarrollo
+
+Rust y la API de Windows, sin navegador ni framework de interfaz. Con [Rust](https://rustup.rs) y las herramientas de C++ de Visual Studio:
+
+```powershell
+cargo test --release
+cargo build --release
+powershell -ExecutionPolicy Bypass -File instalar.ps1
+```
+
+| Archivo | Qué hace |
+|---|---|
+| [`src/main.rs`](src/main.rs) | Ventana, teclado y dibujo |
+| [`src/cristal.rs`](src/cristal.rs) | Cristal por CPU |
+| [`src/buscar.rs`](src/buscar.rs) | Búsqueda por nombre |
+| [`src/indice.rs`](src/indice.rs) | Lista de aplicaciones e iconos |
+
+Los scripts de [`pruebas/`](pruebas) necesitan Python con `psutil` y `pillow`. `medir.py`, `vivo.py` y `abrir.py` simulan teclas en tu escritorio y esperan a que no lo uses. `capturas.py` rehace las imágenes de esta página.
+
+Atajo es parte de **Visox Kit**, utilidades de escritorio pequeñas y abiertas. La otra es [Enchufe](https://github.com/visox-tech/enchufe), para ver tus proyectos y puertos locales.
+
+## Licencia y soporte
+
+[MIT](LICENSE). El aspecto de cristal se inspira en el dock de [rustyfiles](https://github.com/gelenmedya/rustyfiles). Proyecto independiente, sin afiliación con Microsoft.
+
+Dudas, errores e ideas: [abre un issue](https://github.com/visox-tech/atajo/issues) o escribe a [contacto@visox.tech](mailto:contacto@visox.tech).

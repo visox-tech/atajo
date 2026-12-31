@@ -48,6 +48,10 @@ def correr():
     datos = Path(tempfile.mkdtemp()); mio = datos / "VisoxKit/Atajo"; mio.mkdir(parents=True)
     apps = recortar(Path(os.environ["LOCALAPPDATA"]) / "VisoxKit/Atajo/apps.bin", mio / "apps.bin"); print("aplicaciones:", ", ".join(apps))
     (mio / "uso.tsv").write_text("".join(f"{apps[a]}\t{20 - i}\t1\n" for i, a in enumerate(USADAS) if a in apps), "utf8")
+    docs = datos / "ejemplo/Documentos"
+    for x in ("Negocio/Presupuesto 2026.xlsx", "Negocio/Contrato de alquiler.pdf", "Universidad/Tesis/Presupuesto de tesis.docx", "Universidad/Tesis/Capítulo 1.docx", "Viajes/Presupuesto Cusco.pdf"):
+        (docs / x).parent.mkdir(parents=True, exist_ok=True); (docs / x).write_text("")
+    subprocess.run([str(EXE), "--archivos", str(docs)], env=os.environ | {"LOCALAPPDATA": str(datos)}, check=True)
     t = tk.Tk(); t.overrideredirect(True); an, al = t.winfo_screenwidth(), t.winfo_screenheight(); t.geometry(f"{an}x{al}+0+0"); t.attributes("-topmost", True)
     oscuro = ImageTk.PhotoImage(fondo(an, al)); claro = Image.new("RGB", (an, al), "white"); d = ImageDraw.Draw(claro)
     for i, col in enumerate(("#6b3fa0", "#2563c9", "#0b7a75", "#b4325f", "#a84b12")): d.rounded_rectangle((an // 2 - 640 + i * 262, 40, an // 2 - 410 + i * 262, 900), 40, fill=col)
@@ -69,6 +73,8 @@ def correr():
             capa = Image.frombuffer("RGBa", (a, alto), b[24:], "raw", "BGRa", 0, 1).convert("RGBA"); m = 40
             f = ImageGrab.grab(bbox=(x - m, y - m, x + a + m, y + alto + m)).convert("RGBA"); f.alpha_composite(capa, (m, m)); f.convert("RGB").save(SAL / nombre, optimize=True)
         espera(.8); foto("portada.png"); escribe("clcu"); foto("buscar.png"); escribe("\b" * 4)
+        escribe("presup"); foto("archivos.png"); escribe("\b" * 6)
+        for i, x in enumerate(("15% de 1,250", "5 km a millas", "contrato de alq")): escribe(x); foto("cuentas.png" if i == 0 else f"c{i}.png", SAL if i == 0 else privado); escribe("\b" * len(x))
         if e:
             di = lambda que, bien: print("BIEN " if bien else "FALLA", que); visible = lambda: bool(u.IsWindowVisible(c.c_void_p(u.FindWindowW("VisoxKit.Enchufe.Demo", None))))
             escribe("reloj"); foto("p0-reloj.png", privado); escribe("\b" * 5)

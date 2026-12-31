@@ -14,13 +14,13 @@
 
 ## Inicio rápido
 
-Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.4.0-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
+Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.5.0-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File instalar.ps1
 ```
 
-Lo copia a `%LOCALAPPDATA%\Programs\Atajo`, lo agrega al menú Inicio, lo enciende y lo deja arrancando con Windows. No pide permisos de administrador. Pulsa **Win + Espacio** y escribe.
+Lo copia a `%LOCALAPPDATA%\Programs\Atajo`, lo agrega al menú Inicio, lo enciende y lo deja arrancando con Windows. No pide permisos de administrador. Pulsa **Win + Espacio** y escribe. ¿Prefieres [otra combinación](#teclas)? Se cambia desde la barra.
 
 El programa no está firmado, así que Windows puede mostrar un aviso al abrirlo. Si prefieres no confiar en el archivo, [compílalo tú](#desarrollo). Para quitarlo: el mismo comando con `-Quitar`.
 
@@ -60,6 +60,16 @@ Sin Enchufe, Atajo funciona igual, con aplicaciones, archivos y cuentas.
 
 Si Docker está apagado y ninguna aplicación coincide con lo que escribes, Atajo ofrece encenderlo. Pulsa `Enter` y, cuando responda, tus proyectos aparecen ahí mismo. También sale al escribir `docker`. Necesita Enchufe 0.3.0 y Docker Desktop.
 
+<a id="teclas"></a>
+
+### Elige tu combinación
+
+![La barra espera la nueva combinación y sugiere Ctrl + Espacio](docs/images/teclas.png)
+
+Escribe `teclas`, pulsa `Enter` y luego la combinación que quieras. Vale desde ese momento y se conserva al reiniciar. Atajo rechaza las que ya usa otra aplicación, las comunes como `Ctrl` + `C` y las que escriben un símbolo en tu teclado, como `Ctrl` + `Alt` + `Q` si ahí tienes la `@`.
+
+Para volver a la original, repite los pasos y pulsa `Win` + `Espacio`.
+
 ### Cristal que sigue el fondo
 
 ![La misma barra sobre un fondo claro, con el texto legible](docs/images/fondo-claro.png)
@@ -68,11 +78,12 @@ El fondo se ve en vivo a través de la barra y se oscurece lo necesario para que
 
 | Tecla | Qué hace |
 |---|---|
-| `Win` + `Espacio` | Abre y cierra |
+| `Win` + `Espacio`, o la que elijas | Abre y cierra |
 | `↑` `↓` `Tab` `AvPág` `RePág` | Elige |
 | `Enter` o clic | Abre lo elegido, enciende el proyecto o Docker, o copia el resultado |
 | `→` o clic derecho | Muestra el archivo en su carpeta, o las acciones del proyecto en Enchufe |
 | `Esc` o clic fuera | Cierra |
+| `teclas` + `Enter` | Cambia la combinación |
 | `salir` + `Enter` | Apaga Atajo |
 
 Las capturas son de la aplicación real con una lista corta de programas de Windows, y archivos y proyectos inventados.
@@ -81,10 +92,10 @@ Las capturas son de la aplicación real con una lista corta de programas de Wind
 
 ## Permisos y datos
 
-- **Teclado:** Windows reserva Win + Espacio, así que Atajo usa un gancho de teclado. Solo actúa ante esa combinación: no guarda ni envía lo que escribes. El código está en [`gancho`](src/main.rs).
-- **Cambio de idioma:** mientras está encendido, Win + Espacio no cambia la distribución del teclado.
+- **Teclado:** Windows reserva Win + Espacio, así que para usarla Atajo necesita un gancho de teclado. Solo actúa ante esa combinación: no guarda ni envía lo que escribes. Con cualquier otra no hay gancho, salvo mientras eliges una nueva. El código está en [`gancho`](src/main.rs).
+- **Cambio de idioma:** con Win + Espacio en Atajo, esas teclas no cambian la distribución del teclado. Si eliges otra combinación, vuelven a hacerlo.
 - **Pantalla:** lee lo que hay detrás de la barra solo mientras está abierta, para dibujar el cristal. No lo guarda.
-- **Datos:** en `%LOCALAPPDATA%\VisoxKit\Atajo` quedan la lista de aplicaciones, la de nombres y rutas de tus archivos, y cuántas veces abres cada cosa. No usa internet.
+- **Datos:** en `%LOCALAPPDATA%\VisoxKit\Atajo` quedan la lista de aplicaciones, la de nombres y rutas de tus archivos, cuántas veces abres cada cosa y tu combinación de teclas. No usa internet.
 - **Archivos:** solo lee nombres, fechas y ubicación, nunca el contenido. No incluye los ocultos y, en carpetas de código, solo los documentos cercanos. Los de OneDrive no se descargan hasta que los abras.
 - **Portapapeles:** solo escribe en él cuando copias un resultado.
 - **Enchufe:** se hablan con mensajes de Windows dentro de tu sesión. Atajo solo abre direcciones de `localhost` y solo puede pedirle encender un proyecto o Docker, o mostrar; nunca detener.
@@ -92,6 +103,7 @@ Las capturas son de la aplicación real con una lista corta de programas de Wind
 
 ### Límites conocidos
 
+- La combinación lleva Ctrl, Alt o Win más Espacio, una letra, un número o de F1 a F11.
 - La lista de archivos se rehace como mucho cada dos horas. Lo nuevo directamente en Escritorio y Descargas aparece al momento; en otras carpetas puede tardar.
 - No busca dentro de los archivos ni en otros discos, y no convierte monedas.
 - Al terminar de arrancar, Docker Desktop abre su ventana y la barra se cierra. Para evitarlo, desactiva en Docker Desktop, Settings → General, la apertura del Dashboard al iniciar.
@@ -127,6 +139,7 @@ powershell -ExecutionPolicy Bypass -File instalar.ps1
 | Archivo | Qué hace |
 |---|---|
 | [`src/main.rs`](src/main.rs) | Ventana, teclado y dibujo |
+| [`src/tecla.rs`](src/tecla.rs) | Combinación que abre la barra |
 | [`src/cristal.rs`](src/cristal.rs) | Cristal por CPU |
 | [`src/buscar.rs`](src/buscar.rs) | Búsqueda por nombre |
 | [`src/indice.rs`](src/indice.rs) | Lista de aplicaciones e iconos |
@@ -135,7 +148,7 @@ powershell -ExecutionPolicy Bypass -File instalar.ps1
 | [`src/proyectos.rs`](src/proyectos.rs) | Proyectos que cuenta Enchufe |
 | [`src/kit.rs`](src/kit.rs) | Mensajes entre Atajo y Enchufe, igual en los dos |
 
-Los scripts de [`pruebas/`](pruebas) necesitan Python con `psutil` y `pillow`. `medir.py`, `vivo.py`, `abrir.py`, `archivos.py` y `proyectos.py` simulan teclas en tu escritorio y esperan a que no lo uses. `capturas.py` rehace las imágenes de esta página. Para probar los proyectos, `capturas.py` y `proyectos.py` necesitan el repo de Enchufe compilado al lado.
+Los scripts de [`pruebas/`](pruebas) necesitan Python con `psutil` y `pillow`. `medir.py`, `vivo.py`, `abrir.py`, `archivos.py`, `tecla.py` y `proyectos.py` simulan teclas en tu escritorio y esperan a que no lo uses. Salvo `tecla.py`, suponen Win + Espacio. `capturas.py` rehace las imágenes de esta página. Para probar los proyectos, `capturas.py` y `proyectos.py` necesitan el repo de Enchufe compilado al lado.
 
 Atajo es parte de **Visox Kit**, utilidades de escritorio pequeñas y abiertas. La otra es [Enchufe](https://github.com/visox-tech/enchufe), para ver tus proyectos y puertos locales.
 

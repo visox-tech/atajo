@@ -75,6 +75,7 @@ def correr():
         espera(.8); foto("portada.png"); escribe("clcu"); foto("buscar.png"); escribe("\b" * 4)
         escribe("presup"); foto("archivos.png"); escribe("\b" * 6)
         for i, x in enumerate(("15% de 1,250", "5 km a millas", "contrato de alq")): escribe(x); foto("cuentas.png" if i == 0 else f"c{i}.png", SAL if i == 0 else privado); escribe("\b" * len(x))
+        escribe("teclas"); tecla(0x0D); foto("teclas.png"); tecla(0x1B)
         if e:
             di = lambda que, bien: print("BIEN " if bien else "FALLA", que); visible = lambda: bool(u.IsWindowVisible(c.c_void_p(u.FindWindowW("VisoxKit.Enchufe.Demo", None))))
             escribe("reloj"); foto("p0-reloj.png", privado); escribe("\b" * 5)

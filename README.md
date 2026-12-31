@@ -14,13 +14,13 @@
 
 ## Inicio rápido
 
-Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.2.0-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
+Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.2.1-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File instalar.ps1
 ```
 
-Lo copia a `%LOCALAPPDATA%\Programs\Atajo`, lo enciende y lo deja arrancando con Windows. No pide permisos de administrador. Pulsa **Win + Espacio** y escribe.
+Lo copia a `%LOCALAPPDATA%\Programs\Atajo`, lo agrega al menú Inicio, lo enciende y lo deja arrancando con Windows. No pide permisos de administrador. Pulsa **Win + Espacio** y escribe.
 
 El programa no está firmado, así que Windows puede mostrar un aviso al abrirlo. Si prefieres no confiar en el archivo, [compílalo tú](#desarrollo). Para quitarlo: el mismo comando con `-Quitar`.
 

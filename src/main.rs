@@ -1,4 +1,4 @@
-//! Atajo: Win + Espacio, unas letras y Enter para abrir una aplicación, un archivo o un proyecto local, o hacer una cuenta.
+//! Atajo: Win + Espacio (o la combinación que elijas), unas letras y Enter para abrir una aplicación, un archivo o un proyecto local, o hacer una cuenta.
 #![windows_subsystem = "windows"]
 
 mod archivos;
@@ -8,8 +8,9 @@ mod cuentas;
 mod indice;
 mod kit;
 mod proyectos;
+mod tecla;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::windows::process::CommandExt;
@@ -38,6 +39,7 @@ use cristal::{Caja, Imagen};
 use cuentas::Calculo;
 use indice::{App, Uso};
 use proyectos::{Motor, Proyecto};
+use tecla::Tecla;
 
 // Medidas a 96 ppp.
 const ANCHO: f32 = 440.0;
@@ -64,20 +66,32 @@ const WM_FONDO: u32 = WM_APP + 2;
 const WM_VOLCAR: u32 = WM_APP + 3; // solo con --medir
 const WM_MOSTRAR: u32 = WM_APP + 4;
 const WM_ARCHIVOS: u32 = WM_APP + 5;
+const WM_ELEGIDA: u32 = WM_APP + 6;
 /// Archivos que se muestran como mucho: con más, conviene escribir otra letra.
 const ARCHIVOS: usize = 30;
 /// Pausa entre fotos del fondo: con movimiento y cuando lleva un segundo quieto.
 const CUADRO: [Duration; 2] = [Duration::from_millis(33), Duration::from_millis(66)];
 const SALIR: &str = "atajo:salir";
+const CAMBIAR: &str = "atajo:teclas";
 const REINDEXAR_CADA: Duration = Duration::from_secs(600);
 
 /// Tecla sin uso. El gancho cambia Win + Espacio por Win + esta tecla, que sí está registrada
 /// como atajo: Windows le da el foco a quien recibe WM_HOTKEY y no abre el menú Inicio.
 const VK_MASK: u16 = 0xE8;
+/// Otra sin uso ni registro: solo evita que soltar Win abra el menú Inicio mientras eliges combinación.
+const VK_VACIA: u16 = 0x97;
 
 static ANTERIOR: AtomicIsize = AtomicIsize::new(0);
 static T0: AtomicI64 = AtomicI64::new(0);
-static ESPACIO: AtomicBool = AtomicBool::new(false);
+/// Tecla que el gancho se quedó y todavía no se suelta.
+static TRAGADA: AtomicUsize = AtomicUsize::new(0);
+/// Mientras eliges combinación, el gancho recoge las teclas en vez de dejar que Windows actúe.
+static ELIGIENDO: AtomicBool = AtomicBool::new(false);
+/// Modificadores de la que estás pulsando, más `HAY`.
+static PULSADA: AtomicUsize = AtomicUsize::new(0);
+const HAY: usize = 1 << 16;
+static VENTANA: AtomicIsize = AtomicIsize::new(0);
+static GANCHO: AtomicIsize = AtomicIsize::new(0);
 static MEDIR: AtomicBool = AtomicBool::new(false);
 /// Con --demo: datos de ejemplo, al doble de tamaño y sin teclas globales. Para capturas y pruebas.
 static DEMO: AtomicBool = AtomicBool::new(false);
@@ -93,6 +107,8 @@ static CUADROS: AtomicUsize = AtomicUsize::new(0);
 static CUADROS_US: AtomicI64 = AtomicI64::new(0);
 
 thread_local!(static ESTADO: RefCell<Estado> = RefCell::new(Estado::default()));
+// Combinación en uso y con qué número está registrada.
+thread_local!(static EN_USO: Cell<Option<(Tecla, i32)>> = const { Cell::new(None) });
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -255,8 +271,21 @@ enum Visto {
     Docker,
 }
 
+/// La barra mientras se cambia la combinación.
+#[derive(Clone, Debug, PartialEq)]
+enum Cambio {
+    /// Con el motivo si la anterior no sirvió.
+    Eligiendo(String),
+    /// Con el aviso si no se pudo guardar.
+    Listo(String),
+}
+
 #[derive(Default)]
 struct Estado {
+    tecla: Tecla,
+    /// Otra aplicación tiene la combinación: Atajo solo se abre desde el menú Inicio.
+    sin_tecla: bool,
+    cambio: Option<Cambio>,
     apps: Vec<App>,
     /// Los últimos que contó Enchufe. Quedan de una apertura a otra para no esperar.
     proyectos: Vec<Proyecto>,
@@ -285,7 +314,22 @@ impl Estado {
         self.filtrar();
     }
 
+    /// Las acciones de Atajo van al final de la lista de aplicaciones.
+    fn poner_propias(&mut self) {
+        self.apps.retain(|a| a.id != SALIR && a.id != CAMBIAR);
+        self.apps.push(App::propia("Salir de Atajo", SALIR));
+        let mut c = App::propia(&format!("Cambiar teclas · {}", self.tecla), CAMBIAR);
+        c.clave = "cambiar teclas combinacion teclado atajo".into();
+        c.relleno = false;
+        self.apps.push(c);
+    }
+
     fn filtrar(&mut self) {
+        if self.cambio.is_some() {
+            self.vistos.clear();
+            (self.sel, self.desde, self.calculo) = (0, 0, None);
+            return;
+        }
         let b = buscar::normalizar(&self.texto);
         let vacio = b.trim().is_empty();
         self.calculo = cuentas::calcular(&self.texto);
@@ -294,7 +338,7 @@ impl Estado {
             .apps
             .iter()
             .enumerate()
-            .filter(|(_, a)| !(vacio && (a.relleno || a.id == SALIR)))
+            .filter(|(_, a)| !(vacio && (a.relleno || a.id == CAMBIAR)))
             .filter_map(|(i, a)| {
                 let uso = self.uso.veces(&a.id);
                 let p = buscar::puntos(&a.clave, &b)?;
@@ -436,8 +480,15 @@ impl Estado {
         lupa(v.lienzo.px(), w, x0 + 9.0 * e, medio - 1.5 * e, e);
         let xt = x0 + 32.0 * e;
         let caja = (xt, panel.y, panel.x + panel.w - 20.0 * e - xt, CAMPO * e);
+        let combinacion = match self.cambio {
+            Some(Cambio::Eligiendo(_)) => "Pulsa la nueva combinación".into(),
+            Some(Cambio::Listo(_)) => format!("Listo: {}", self.tecla),
+            None => format!("{} está ocupado. Escribe «teclas»", self.tecla),
+        };
         let (t, c) = match (self.texto.is_empty(), self.enchufe) {
+            _ if self.cambio.is_some() => (combinacion.as_str(), TEXTO),
             (false, _) => (self.texto.as_str(), TEXTO),
+            _ if self.sin_tecla => (combinacion.as_str(), AMBAR),
             (_, true) => ("Buscar aplicaciones, archivos y proyectos", SUAVE),
             _ => ("Buscar aplicaciones y archivos", SUAVE),
         };
@@ -450,7 +501,13 @@ impl Estado {
         let y_fila = |f: usize| panel.y + (CAMPO + f as f32 * FILA) * e;
         if self.vistos.is_empty() {
             let t = match self.apps.len() {
-                0 | 1 => "Leyendo tus aplicaciones…",
+                _ if self.cambio.is_some() => match self.cambio.as_ref() {
+                    Some(Cambio::Eligiendo(e)) if e.is_empty() => "Por ejemplo, Ctrl + Espacio. Esc cancela",
+                    Some(Cambio::Listo(e)) if e.is_empty() => "Abre y cierra Atajo desde ahora",
+                    Some(Cambio::Eligiendo(e) | Cambio::Listo(e)) => e,
+                    None => "",
+                },
+                0..=2 => "Leyendo tus aplicaciones…",
                 _ if self.enchufe && self.motor != Motor::Encendido => "Sin resultados. Docker está apagado",
                 _ => "Sin resultados",
             };
@@ -495,7 +552,7 @@ impl Estado {
             };
             let lado = (ICONO * e).round() as usize;
             let app = &self.apps[i];
-            if let Some(ic) = v.iconos.entry(i).or_insert_with(|| if app.id == SALIR { None } else { indice::icono(app, lado) }) {
+            if let Some(ic) = v.iconos.entry(i).or_insert_with(|| if app.id == SALIR || app.id == CAMBIAR { None } else { indice::icono(app, lado) }) {
                 let (ix, iy) = (x0 as usize, (y + (FILA * e - lado as f32) / 2.0) as usize);
                 cristal::pegar(v.lienzo.px(), w, ic, lado, ix, iy);
             }
@@ -720,11 +777,15 @@ unsafe fn mostrar(h: HWND, t0: i64) {
     let aviso = micros(ahora() - t0);
     ANTERIOR.store(GetForegroundWindow() as isize, Relaxed);
     let Some(vista) = preparar() else { return };
+    let tecla = ESTADO.with_borrow(|s| s.sin_tecla.then_some(s.tecla));
+    let sigue_ocupada = tecla.is_some_and(|t| usar(h, t).is_err());
     let foto = micros(ahora() - t0);
     let hay_enchufe = !enchufe().is_null();
     let viejo = ESTADO.with_borrow_mut(|s| {
         s.vista = Some(vista);
         s.texto.clear();
+        s.cambio = None;
+        s.sin_tecla = sigue_ocupada;
         if !hay_enchufe {
             s.enchufe = false; // se sabe que entiende estos mensajes cuando contesta
             s.proyectos.clear();
@@ -872,6 +933,8 @@ unsafe fn ocultar(h: HWND, devolver_foco: bool) {
         return;
     }
     APERTURA.fetch_add(1, Relaxed);
+    ELIGIENDO.store(false, Relaxed);
+    ajustar_gancho();
     let antes = ANTERIOR.swap(0, Relaxed) as HWND;
     if devolver_foco && IsWindow(antes) != 0 {
         SetForegroundWindow(antes);
@@ -881,6 +944,7 @@ unsafe fn ocultar(h: HWND, devolver_foco: bool) {
         if let Ok(mut s) = s.try_borrow_mut() {
             s.vista = None;
             s.archivos = None;
+            s.cambio = None;
             s.vistos.clear();
         }
     });
@@ -951,7 +1015,7 @@ unsafe fn abrir_elegida(h: HWND) {
     let id = ESTADO.with_borrow_mut(|s| {
         let &Visto::App(i) = s.vistos.get(s.sel)? else { return None };
         let id = s.apps[i].id.clone();
-        if id != SALIR {
+        if id != SALIR && id != CAMBIAR {
             s.uso.sumar(&id);
         }
         Some(id)
@@ -962,6 +1026,7 @@ unsafe fn abrir_elegida(h: HWND) {
             ocultar(h, true);
             DestroyWindow(h);
         }
+        Some(CAMBIAR) => elegir_tecla(h),
         Some(id) => {
             AllowSetForegroundWindow(ASFW_ANY); // para que la aplicación salga delante
             let _ = hijo(&["--abrir", id]);
@@ -989,10 +1054,105 @@ fn pulsada(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk as i32) < 0 }
 }
 
-unsafe fn enviar_mascara() {
+/// Pone el gancho solo si hace falta: para Win + Espacio o mientras eliges otra combinación.
+unsafe fn ajustar_gancho() -> bool {
+    let hace_falta = !DEMO.load(Relaxed) && (ELIGIENDO.load(Relaxed) || EN_USO.get().is_some_and(|(t, _)| t.con_gancho()));
+    let puesto = GANCHO.load(Relaxed);
+    if hace_falta && puesto == 0 {
+        TRAGADA.store(0, Relaxed);
+        let g = SetWindowsHookExW(WH_KEYBOARD_LL, Some(gancho), GetModuleHandleW(null()), 0);
+        GANCHO.store(g as isize, Relaxed);
+        return !g.is_null();
+    } else if !hace_falta && puesto != 0 {
+        UnhookWindowsHookEx(puesto as HHOOK);
+        GANCHO.store(0, Relaxed);
+    }
+    true
+}
+
+/// Registra la combinación y suelta la anterior. Si está ocupada, todo queda como estaba.
+unsafe fn usar(h: HWND, t: Tecla) -> Result<(), String> {
+    let antes = EN_USO.get();
+    if antes.is_some_and(|a| a.0 == t) {
+        return Ok(());
+    }
+    let id = 3 - antes.map_or(2, |a| a.1);
+    let (mods, vk) = if t.con_gancho() { (MOD_WIN, VK_MASK) } else { (t.mods, t.vk) };
+    if RegisterHotKey(h, id, mods | MOD_NOREPEAT, vk as u32) == 0 {
+        return Err(format!("{t} ya está en uso. Prueba otra"));
+    }
+    EN_USO.set(Some((t, id)));
+    if !ajustar_gancho() {
+        UnregisterHotKey(h, id);
+        EN_USO.set(antes);
+        return Err(format!("Windows no dejó usar {t}. Prueba otra"));
+    }
+    if let Some((_, id)) = antes {
+        UnregisterHotKey(h, id);
+    }
+    Ok(())
+}
+
+/// La barra pasa a esperar la combinación nueva.
+unsafe fn elegir_tecla(h: HWND) {
+    ELIGIENDO.store(true, Relaxed);
+    let bien = ajustar_gancho();
+    ELIGIENDO.store(bien, Relaxed);
+    if bien {
+        ESTADO.with_borrow_mut(|s| {
+            s.texto.clear();
+            s.cambio = Some(Cambio::Eligiendo(String::new()));
+            s.filtrar();
+        });
+        redibujar(h);
+    }
+}
+
+/// Se soltó la combinación nueva: la usa y la guarda, o explica por qué no.
+unsafe fn estrenar_tecla(h: HWND, t: Tecla) {
+    if !ELIGIENDO.load(Relaxed) {
+        return;
+    }
+    let cambio = match t.revisar().and_then(|_| usar(h, t)) {
+        Ok(()) => {
+            ELIGIENDO.store(false, Relaxed);
+            ajustar_gancho();
+            let nota = if t.guardar().is_ok() { "" } else { "No se pudo guardar: vale hasta que apagues Atajo" };
+            Cambio::Listo(nota.into())
+        }
+        Err(e) => Cambio::Eligiendo(e),
+    };
+    ESTADO.with_borrow_mut(|s| {
+        if matches!(cambio, Cambio::Listo(_)) {
+            (s.tecla, s.sin_tecla) = (t, false);
+            s.poner_propias();
+        }
+        s.cambio = Some(cambio);
+        s.filtrar();
+    });
+    redibujar(h);
+}
+
+/// Deja de esperar la combinación y vuelve a la búsqueda.
+unsafe fn dejar_de_elegir(h: HWND) {
+    ELIGIENDO.store(false, Relaxed);
+    ajustar_gancho();
+    ESTADO.with_borrow_mut(|s| {
+        s.cambio = None;
+        s.filtrar();
+    });
+    redibujar(h);
+}
+
+fn modificadores() -> u32 {
+    let m = |vk: &[u16], m| if vk.iter().any(|v| pulsada(*v)) { m } else { 0 };
+    m(&[VK_LWIN, VK_RWIN], MOD_WIN) | m(&[VK_CONTROL], MOD_CONTROL) | m(&[VK_MENU], MOD_ALT) | m(&[VK_SHIFT], MOD_SHIFT)
+}
+
+unsafe fn enviar(vk: u16) {
     let tecla = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MASK, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
     };
     let pares = [tecla(0), tecla(KEYEVENTF_KEYUP)];
     SendInput(2, pares.as_ptr(), size_of::<INPUT>() as i32);
@@ -1001,18 +1161,39 @@ unsafe fn enviar_mascara() {
 unsafe extern "system" fn gancho(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = &*(l as *const KBDLLHOOKSTRUCT);
-        if k.vkCode == VK_SPACE as u32 {
-            let baja = w as u32 == WM_KEYDOWN || w as u32 == WM_SYSKEYDOWN;
+        let vk = k.vkCode as u16;
+        let baja = w as u32 == WM_KEYDOWN || w as u32 == WM_SYSKEYDOWN;
+        let tragada = TRAGADA.load(Relaxed);
+        if tragada != 0 && tragada == vk as usize {
             if !baja {
-                if ESPACIO.swap(false, Relaxed) {
+                TRAGADA.store(0, Relaxed);
+                let p = PULSADA.swap(0, Relaxed);
+                if p & HAY != 0 {
+                    PostMessageW(VENTANA.load(Relaxed) as HWND, WM_ELEGIDA, vk as usize, (p & !HAY) as isize);
+                }
+            }
+            return 1; // también las repeticiones mientras se mantiene pulsada
+        }
+        if baja && tragada == 0 {
+            if ELIGIENDO.load(Relaxed) && GetForegroundWindow() as isize == VENTANA.load(Relaxed) {
+                // Los modificadores siguen su camino; Esc cancela y Alt + Tab sale.
+                let pasa = matches!(vk, VK_SHIFT..=VK_CAPITAL | VK_LSHIFT..=VK_RMENU | VK_LWIN | VK_RWIN | VK_NUMLOCK | VK_ESCAPE | VK_TAB | VK_VACIA);
+                if !pasa {
+                    if pulsada(vk) {
+                        return 1; // el Enter con el que entraste, todavía abajo
+                    }
+                    let mods = modificadores();
+                    PULSADA.store(mods as usize | HAY, Relaxed);
+                    TRAGADA.store(vk as usize, Relaxed);
+                    if mods & MOD_WIN != 0 {
+                        enviar(VK_VACIA);
+                    }
                     return 1;
                 }
-            } else if ESPACIO.load(Relaxed) {
-                return 1; // repetición mientras se mantiene pulsada
-            } else if (pulsada(VK_LWIN) || pulsada(VK_RWIN)) && !pulsada(VK_CONTROL) && !pulsada(VK_MENU) && !pulsada(VK_SHIFT) {
+            } else if vk == VK_SPACE && EN_USO.get().is_some_and(|(t, _)| t.con_gancho()) && modificadores() == MOD_WIN {
                 T0.store(ahora(), Relaxed);
-                ESPACIO.store(true, Relaxed);
-                enviar_mascara();
+                TRAGADA.store(vk as usize, Relaxed);
+                enviar(VK_MASK);
                 return 1;
             }
         }
@@ -1027,7 +1208,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             if IsWindowVisible(h) != 0 {
                 ocultar(h, true)
             } else {
-                mostrar(h, T0.load(Relaxed))
+                let con_gancho = EN_USO.get().is_some_and(|(t, _)| t.con_gancho());
+                mostrar(h, if con_gancho { T0.load(Relaxed) } else { ahora() })
+            }
+        }
+        WM_ELEGIDA => estrenar_tecla(h, Tecla { mods: l as u32, vk: w as u16 }),
+        // Al abrir con Alt, soltarla aquí activaría un menú que no existe. Alt + F4 cierra la barra, no Atajo.
+        WM_SYSKEYDOWN | WM_SYSKEYUP | WM_SYSCHAR => {
+            if msg == WM_SYSKEYDOWN && w as u16 == VK_F4 {
+                ocultar(h, true);
             }
         }
         WM_MOSTRAR if IsWindowVisible(h) == 0 => {
@@ -1102,10 +1291,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             let _ = std::fs::write(indice::carpeta().join("cuadro.bin"), b);
         }),
         WM_KEYDOWN => {
+            let cambio = ESTADO.with_borrow(|s| s.cambio.clone());
             let mover = |n, vuelta| ESTADO.with_borrow_mut(|s| s.mover(n, vuelta));
             match w as u16 {
+                VK_ESCAPE if matches!(cambio, Some(Cambio::Eligiendo(_))) => return { dejar_de_elegir(h); 0 },
                 VK_ESCAPE => return { ocultar(h, true); 0 },
                 VK_RETURN if l >> 30 & 1 == 1 => return 0, // Enter mantenido no abre lo que acaba de encender
+                VK_RETURN if matches!(cambio, Some(Cambio::Listo(_))) => return { ocultar(h, true); 0 },
                 VK_RETURN => return { abrir_elegida(h); 0 },
                 VK_RIGHT => return { ver_acciones(h); 0 },
                 VK_DOWN => mover(1, true),
@@ -1119,6 +1311,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         }
         WM_CHAR => {
             let cambio = ESTADO.with_borrow_mut(|s| {
+                match s.cambio {
+                    Some(Cambio::Eligiendo(_)) => return false,
+                    Some(Cambio::Listo(_)) if w >= 32 => s.cambio = None, // sigue buscando
+                    _ => {}
+                }
                 match char::from_u32(w as u32) {
                     Some('\u{8}') => drop(s.texto.pop()),
                     Some('\u{7f}') => s.texto.clear(), // Ctrl + Retroceso
@@ -1176,11 +1373,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
     0
 }
 
-/// Lee la lista y añade la opción de cerrar Atajo.
+/// Lee la lista y añade las acciones de Atajo.
 fn cargar(s: &mut Estado) {
     s.apps.clear();
     s.cargar();
-    s.apps.push(App::propia("Salir de Atajo", SALIR));
+    s.poner_propias();
     s.filtrar();
 }
 
@@ -1241,14 +1438,12 @@ fn main() {
             std::process::exit(1);
         }
         SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
-        if !demo && RegisterHotKey(h, 1, MOD_WIN | MOD_NOREPEAT, VK_MASK as u32) == 0 {
-            std::process::exit(3);
-        }
-        let g = if demo { null_mut() } else { SetWindowsHookExW(WH_KEYBOARD_LL, Some(gancho), inst, 0) };
-        if g.is_null() && !demo {
-            std::process::exit(2);
-        }
+        VENTANA.store(h as isize, Relaxed);
+        let tecla = Tecla::leer();
+        // Si otra aplicación la tiene, Atajo sigue: se abre desde el menú Inicio, lo dice y deja elegir otra.
+        let ocupada = !demo && usar(h, tecla).is_err();
         ESTADO.with_borrow_mut(|s| {
+            (s.tecla, s.sin_tecla) = (tecla, ocupada);
             s.uso = Uso::leer();
             cargar(s);
         });
@@ -1264,7 +1459,7 @@ fn main() {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
-        UnhookWindowsHookEx(g);
+        UnhookWindowsHookEx(GANCHO.load(Relaxed) as HHOOK);
     }
 }
 
@@ -1364,6 +1559,27 @@ mod pruebas {
         assert!(escribe(&mut s, "4000").iter().all(|x| !x.starts_with('=')));
         escribe(&mut s, "reloj");
         assert!(s.calculo.is_none());
+    }
+
+    #[test]
+    fn cambiar_teclas_sale_solo_al_buscarlo() {
+        let mut s = estado();
+        s.poner_propias();
+        s.poner_propias();
+        let fila = "Cambiar teclas · Win + Espacio".to_string();
+        assert!(!escribe(&mut s, "").contains(&fila));
+        for t in ["teclas", "cambiar", "combinación", "atajo"] {
+            assert_eq!(escribe(&mut s, t).iter().filter(|x| **x == fila).count(), 1, "{t}");
+        }
+        assert!(!escribe(&mut s, "").iter().any(|x| x.starts_with("Salir")));
+        s.archivos = Some(archivos::pruebas::lista(&["C:\\teclas.txt"; 50]));
+        assert_eq!(escribe(&mut s, "teclas")[0], fila, "los archivos no la tapan");
+
+        // Mientras eliges, una lista que llega tarde no cambia la barra.
+        s.cambio = Some(Cambio::Eligiendo(String::new()));
+        s.recibir(vec![]);
+        s.sumar_archivos(archivos::pruebas::lista(&["C:\\teclas.txt"]));
+        assert!(s.vistos.is_empty());
     }
 
     #[test]

@@ -5,7 +5,7 @@
   </picture>
 </p>
 <h1 align="center">Atajo <a href="https://visox.tech">by Visox</a></h1>
-<p align="center">Win + Espacio, unas letras y Enter: abre cualquier aplicación de Windows sin soltar el teclado.</p>
+<p align="center">Win + Espacio, unas letras y Enter: abre tus aplicaciones y tus proyectos locales sin soltar el teclado.</p>
 <p align="center"><a href="#inicio">Inicio rápido</a> · <a href="#galeria">Capturas</a> · <a href="#datos">Permisos y datos</a> · <a href="#desarrollo">Desarrollo</a> · <a href="https://github.com/visox-tech/atajo/releases/latest">Descargar</a></p>
 
 ![Atajo abierto sobre el escritorio, con las aplicaciones más usadas y sus iconos](docs/images/portada.png)
@@ -14,7 +14,7 @@
 
 ## Inicio rápido
 
-Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.1.0-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
+Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.2.0-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File instalar.ps1
@@ -34,6 +34,14 @@ El programa no está firmado, así que Windows puede mostrar un aviso al abrirlo
 
 Busca por nombre, por palabras (`stu cod`), por iniciales (`vsc`) y con letras faltantes (`clcu`). No importan los acentos. Sin escribir nada, muestra primero lo que más abres.
 
+### Tus proyectos, en la misma barra
+
+![Al escribir «tienda» aparecen la web, la API y la base de datos del proyecto, con su puerto](docs/images/proyectos.png)
+
+Si tienes [Enchufe](https://github.com/visox-tech/enchufe) 0.2.0 o posterior encendido, Atajo también busca en tus proyectos: por nombre, servicio, puerto o ruta guardada. `Enter` abre el servicio en el navegador o enciende el proyecto si está apagado. `→` o clic derecho muestra sus acciones en Enchufe, donde también se detiene o se leen los errores.
+
+Sin Enchufe, Atajo funciona igual, solo con aplicaciones.
+
 ### Cristal que sigue el fondo
 
 ![La misma barra sobre un fondo claro, con el texto legible](docs/images/fondo-claro.png)
@@ -44,11 +52,12 @@ El fondo se ve en vivo a través de la barra y se oscurece lo necesario para que
 |---|---|
 | `Win` + `Espacio` | Abre y cierra |
 | `↑` `↓` `Tab` `AvPág` `RePág` | Elige |
-| `Enter` o clic | Abre la aplicación |
+| `Enter` o clic | Abre la aplicación o el proyecto, o enciende el proyecto |
+| `→` o clic derecho | Acciones del proyecto en Enchufe |
 | `Esc` o clic fuera | Cierra |
 | `salir` + `Enter` | Apaga Atajo |
 
-Las capturas son de la aplicación real con una lista corta de programas de Windows.
+Las capturas son de la aplicación real con una lista corta de programas de Windows y proyectos inventados.
 
 <a id="datos"></a>
 
@@ -57,7 +66,8 @@ Las capturas son de la aplicación real con una lista corta de programas de Wind
 - **Teclado:** Windows reserva Win + Espacio, así que Atajo usa un gancho de teclado. Solo actúa ante esa combinación: no guarda ni envía lo que escribes. El código está en [`gancho`](src/main.rs).
 - **Cambio de idioma:** mientras está encendido, Win + Espacio no cambia la distribución del teclado.
 - **Pantalla:** lee lo que hay detrás de la barra solo mientras está abierta, para dibujar el cristal. No lo guarda.
-- **Datos:** en `%LOCALAPPDATA%\VisoxKit\Atajo` quedan la lista de aplicaciones y cuántas veces abres cada una. No usa internet.
+- **Datos:** en `%LOCALAPPDATA%\VisoxKit\Atajo` quedan la lista de aplicaciones y cuántas veces abres cada una, también los proyectos. No usa internet.
+- **Enchufe:** se hablan con mensajes de Windows dentro de tu sesión. Atajo solo abre direcciones de `localhost` y solo puede pedirle encender o mostrar, nunca detener.
 - **Capturas:** la barra no sale en capturas, grabaciones ni pantalla compartida.
 
 ### Límites conocidos
@@ -72,7 +82,7 @@ Medido en un portátil con i5-13420H y otras aplicaciones abiertas, con 208 apli
 
 | Medida | Resultado |
 |---|---|
-| Hasta verse en pantalla | 66 ms de mediana |
+| Hasta verse en pantalla | 68 ms de mediana |
 | Cerrado | 0 % de CPU, 3 MB de memoria privada |
 | Abierto | 0,3 % de CPU con el fondo quieto, 5 % con movimiento detrás |
 
@@ -94,8 +104,10 @@ powershell -ExecutionPolicy Bypass -File instalar.ps1
 | [`src/cristal.rs`](src/cristal.rs) | Cristal por CPU |
 | [`src/buscar.rs`](src/buscar.rs) | Búsqueda por nombre |
 | [`src/indice.rs`](src/indice.rs) | Lista de aplicaciones e iconos |
+| [`src/proyectos.rs`](src/proyectos.rs) | Proyectos que cuenta Enchufe |
+| [`src/kit.rs`](src/kit.rs) | Mensajes entre Atajo y Enchufe, igual en los dos |
 
-Los scripts de [`pruebas/`](pruebas) necesitan Python con `psutil` y `pillow`. `medir.py`, `vivo.py` y `abrir.py` simulan teclas en tu escritorio y esperan a que no lo uses. `capturas.py` rehace las imágenes de esta página.
+Los scripts de [`pruebas/`](pruebas) necesitan Python con `psutil` y `pillow`. `medir.py`, `vivo.py`, `abrir.py` y `proyectos.py` simulan teclas en tu escritorio y esperan a que no lo uses. `capturas.py` rehace las imágenes de esta página. Para probar los proyectos, `capturas.py` y `proyectos.py` necesitan el repo de Enchufe compilado al lado.
 
 Atajo es parte de **Visox Kit**, utilidades de escritorio pequeñas y abiertas. La otra es [Enchufe](https://github.com/visox-tech/enchufe), para ver tus proyectos y puertos locales.
 

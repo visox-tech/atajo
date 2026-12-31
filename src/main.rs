@@ -1,9 +1,11 @@
-//! Atajo: Win + Espacio, unas letras y Enter para abrir una aplicación.
+//! Atajo: Win + Espacio, unas letras y Enter para abrir una aplicación o un proyecto local.
 #![windows_subsystem = "windows"]
 
 mod buscar;
 mod cristal;
 mod indice;
+mod kit;
+mod proyectos;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -28,6 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use cristal::{Caja, Imagen};
 use indice::{App, Uso};
+use proyectos::Proyecto;
 
 // Medidas a 96 ppp.
 const ANCHO: f32 = 440.0;
@@ -40,8 +43,14 @@ const RADIO: f32 = 20.0;
 const ICONO: f32 = 22.0;
 
 const TEXTO: u32 = 0xF3F0FA;
-const SUAVE: u32 = 0xC2BBD0;
+const SUAVE: u32 = 0xD9D3E6;
 const MORADO: u32 = 0x9B6CF0;
+const VERDE: u32 = 0x86EFBC;
+const AMBAR: u32 = 0xF7C978;
+const ROSA: u32 = 0xFFC4C7;
+const APAGADO: u32 = 0x5B5568;
+/// Fondo del mosaico de cada proyecto, los mismos de Enchufe.
+const MOSAICOS: [u32; 8] = [0x7C4DDB, 0x2563C9, 0x0B7A75, 0xB4325F, 0xA84B12, 0x4B5BD6, 0x2F7D32, 0x9A3BB0];
 
 const WM_INDICE: u32 = WM_APP + 1;
 const WM_FONDO: u32 = WM_APP + 2;
@@ -206,7 +215,8 @@ struct Vista {
     fondo: Vec<u32>,
     lienzo: Lienzo,
     trazo: Lienzo,
-    fuentes: [HFONT; 2],
+    /// Campo, filas, puertos y letra del mosaico.
+    fuentes: [HFONT; 4],
     iconos: HashMap<usize, Option<Vec<u32>>>,
     raton: (i32, i32),
 }
@@ -219,12 +229,23 @@ impl Drop for Vista {
     }
 }
 
+/// Una fila: su lugar en la lista de aplicaciones o en la de proyectos.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Visto {
+    App(usize),
+    Proyecto(usize),
+}
+
 #[derive(Default)]
 struct Estado {
     apps: Vec<App>,
+    /// Los últimos que contó Enchufe. Quedan de una apertura a otra para no esperar.
+    proyectos: Vec<Proyecto>,
+    enchufe: bool,
+    docker: bool,
     uso: Uso,
     texto: String,
-    vistos: Vec<usize>,
+    vistos: Vec<Visto>,
     sel: usize,
     desde: usize,
     indexado: Option<Instant>,
@@ -242,7 +263,7 @@ impl Estado {
     fn filtrar(&mut self) {
         let b = buscar::normalizar(&self.texto);
         let vacio = b.trim().is_empty();
-        let mut v: Vec<(i32, (u32, u64), usize)> = self
+        let mut v: Vec<(i32, (u32, u64), usize, Visto)> = self
             .apps
             .iter()
             .enumerate()
@@ -251,14 +272,44 @@ impl Estado {
                 let uso = self.uso.veces(&a.id);
                 let p = buscar::puntos(&a.clave, &b)?;
                 let extra = if vacio { 0 } else { (uso.0.min(20) * 3) as i32 - if a.relleno { 450 } else { 0 } };
-                Some((p + extra, uso, i))
+                Some((p + extra, uso, self.proyectos.len() + i, Visto::App(i)))
             })
             .collect();
-        // La lista ya viene en orden alfabético: solo decide el empate.
+        // Los proyectos solo salen al escribir.
+        v.extend(self.proyectos.iter().enumerate().filter_map(|(i, p)| {
+            let uso = self.uso.veces(&p.uso());
+            Some((p.puntos(&b)? + (uso.0.min(20) * 3) as i32, uso, i, Visto::Proyecto(i)))
+        }));
+        // Las dos listas ya vienen ordenadas: su orden solo decide el empate.
         v.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
-        self.vistos = v.into_iter().map(|x| x.2).collect();
+        self.vistos = v.into_iter().map(|x| x.3).collect();
         self.sel = 0;
         self.desde = 0;
+    }
+
+    /// Recibe los proyectos sin cambiar lo que está elegido: podrías estar a punto de pulsar Enter.
+    fn recibir(&mut self, nuevos: Vec<Proyecto>) {
+        let (antes, desde) = (self.vistos.get(self.sel).copied(), self.desde);
+        let viejos = std::mem::replace(&mut self.proyectos, nuevos);
+        self.filtrar();
+        let igual = |f: &dyn Fn(&Proyecto) -> bool| self.vistos.iter().position(|v| matches!(v, Visto::Proyecto(j) if f(&self.proyectos[*j])));
+        let lugar = match antes {
+            Some(Visto::App(i)) => self.vistos.iter().position(|v| *v == Visto::App(i)),
+            // Al encender un proyecto su fila se convierte en las de sus servicios.
+            Some(Visto::Proyecto(i)) => igual(&|p| p.fila() == viejos[i].fila()).or_else(|| igual(&|p| p.proyecto == viejos[i].proyecto)),
+            None => None,
+        };
+        if let Some(i) = lugar {
+            self.sel = i;
+            self.desde = desde.min(i).max((i + 1).saturating_sub(FILAS)).min(self.vistos.len().saturating_sub(FILAS));
+        }
+    }
+
+    fn proyecto(&self) -> Option<&Proyecto> {
+        match self.vistos.get(self.sel)? {
+            Visto::Proyecto(i) => self.proyectos.get(*i),
+            Visto::App(_) => None,
+        }
     }
 
     fn mover(&mut self, pasos: isize, dar_vuelta: bool) {
@@ -275,14 +326,15 @@ impl Estado {
         }
     }
 
-    fn fila_en(&self, x: i32, y: i32) -> Option<usize> {
+    /// Fila bajo el ratón y si está sobre la flecha de acciones.
+    fn fila_en(&self, x: i32, y: i32) -> Option<(usize, bool)> {
         let v = self.vista.as_ref()?;
         let (x, y) = (x as f32 / v.esc - MARGEN, y as f32 / v.esc - MARGEN - CAMPO);
         if !(0.0..ANCHO).contains(&x) || y < 0.0 {
             return None;
         }
         let f = (y / FILA) as usize;
-        (f < FILAS && self.desde + f < self.vistos.len()).then_some(self.desde + f)
+        (f < FILAS && self.desde + f < self.vistos.len()).then_some((self.desde + f, x > ANCHO - 38.0))
     }
 
     /// Dibuja todo y devuelve el alto de la ventana en píxeles.
@@ -305,8 +357,12 @@ impl Estado {
         lupa(v.lienzo.px(), w, x0 + 9.0 * e, medio - 1.5 * e, e);
         let xt = x0 + 32.0 * e;
         let caja = (xt, panel.y, panel.x + panel.w - 20.0 * e - xt, CAMPO * e);
-        let (t, c) = if self.texto.is_empty() { ("Buscar aplicaciones", SUAVE) } else { (self.texto.as_str(), TEXTO) };
-        let ancho = escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[0], t, caja, c);
+        let (t, c) = match (self.texto.is_empty(), self.enchufe) {
+            (false, _) => (self.texto.as_str(), TEXTO),
+            (_, true) => ("Buscar aplicaciones y proyectos", SUAVE),
+            _ => ("Buscar aplicaciones", SUAVE),
+        };
+        let ancho = escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[0], t, caja, c, DT_LEFT);
         let xc = if self.texto.is_empty() { xt - 3.0 * e } else { xt + ancho + 1.5 * e };
         cristal::relleno(v.lienzo.px(), w, Caja { x: xc, y: medio - 9.0 * e, w: 1.6 * e, h: 18.0 * e, r: 0.8 * e }, 0xC9AEFF, 1.0);
         let linea = Caja { x: panel.x + 14.0 * e, y: (panel.y + CAMPO * e - 1.0).round(), w: panel.w - 28.0 * e, h: 1.0, r: 0.0 };
@@ -314,18 +370,29 @@ impl Estado {
 
         let y_fila = |f: usize| panel.y + (CAMPO + f as f32 * FILA) * e;
         if self.vistos.is_empty() {
-            let t = if self.apps.len() <= 1 { "Leyendo tus aplicaciones…" } else { "Sin resultados" };
-            escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], t, (xt, y_fila(0) + 3.0 * e, panel.w - 80.0 * e, FILA * e), SUAVE);
+            let t = match self.apps.len() {
+                0 | 1 => "Leyendo tus aplicaciones…",
+                _ if self.enchufe && !self.docker => "Sin resultados. Docker está apagado",
+                _ => "Sin resultados",
+            };
+            escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], t, (xt, y_fila(0) + 3.0 * e, panel.w - 80.0 * e, FILA * e), SUAVE, DT_LEFT);
             return alto;
         }
         for f in 0..filas {
             let n = self.desde + f;
-            let Some(&i) = self.vistos.get(n) else { break };
+            let Some(&visto) = self.vistos.get(n) else { break };
             let y = y_fila(f) + 3.0 * e;
             if n == self.sel {
                 let s = Caja { x: panel.x + 7.0 * e, y: y + 1.0 * e, w: panel.w - 14.0 * e, h: (FILA - 2.0) * e, r: 12.0 * e };
                 cristal::relleno(v.lienzo.px(), w, s, MORADO, 0.30);
             }
+            let i = match visto {
+                Visto::App(i) => i,
+                Visto::Proyecto(i) => {
+                    fila_proyecto(v, &self.proyectos[i], n == self.sel, x0, y, panel.x + panel.w - 20.0 * e);
+                    continue;
+                }
+            };
             let lado = (ICONO * e).round() as usize;
             let app = &self.apps[i];
             if let Some(ic) = v.iconos.entry(i).or_insert_with(|| if app.id == SALIR { None } else { indice::icono(app, lado) }) {
@@ -333,7 +400,7 @@ impl Estado {
                 cristal::pegar(v.lienzo.px(), w, ic, lado, ix, iy);
             }
             let caja = (xt, y, panel.x + panel.w - 20.0 * e - xt, FILA * e);
-            escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], &app.nombre, caja, TEXTO);
+            escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], &app.nombre, caja, TEXTO, DT_LEFT);
         }
         if self.vistos.len() > FILAS {
             let total = FILAS as f32 * FILA * e - 8.0 * e;
@@ -343,6 +410,64 @@ impl Estado {
             cristal::relleno(v.lienzo.px(), w, Caja { x: panel.x + panel.w - 5.0 * e, y, w: 2.0 * e, h, r: e }, 0xFFFFFF, 0.28);
         }
         alto
+    }
+}
+
+/// Fila de un proyecto: mosaico con su inicial, servicio y estado, como en Enchufe.
+unsafe fn fila_proyecto(v: &mut Vista, p: &Proyecto, elegida: bool, x0: f32, y: f32, derecha: f32) {
+    let (e, w) = (v.esc, v.lienzo.w);
+    let xt = x0 + 32.0 * e;
+    let caja = |x: f32, hasta: f32| (x, y, hasta - x, FILA * e);
+    let lado = (ICONO * e).round();
+    let icono = Caja { x: x0.round(), y: (y + (FILA * e - lado) / 2.0).round(), w: lado, h: lado, r: 7.0 * e };
+    let color = MOSAICOS[p.proyecto.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % MOSAICOS.len()];
+    let (color, a) = if p.encendido { (color, 0.95) } else { (APAGADO, 0.55) };
+    cristal::relleno(v.lienzo.px(), w, icono, color, a);
+    let letra = p.proyecto.chars().next().unwrap_or('?').to_string();
+    escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[3], &letra, (icono.x, icono.y, lado, lado), 0xFFFFFF, DT_CENTER);
+    let ocupado = !p.avance.is_empty();
+    if ocupado || p.encendido {
+        let c = if ocupado || p.mal { AMBAR } else { VERDE };
+        let d = |r: f32| Caja { x: icono.x + lado - 1.5 * e - r, y: icono.y + lado - 1.5 * e - r, w: 2.0 * r, h: 2.0 * r, r };
+        cristal::relleno(v.lienzo.px(), w, d(5.0 * e), 0x17131F, 1.0);
+        cristal::relleno(v.lienzo.px(), w, d(3.4 * e), c, 1.0);
+    }
+    let (estado, c) = match p.fallos {
+        _ if ocupado => (p.avance.clone(), AMBAR),
+        _ if p.encendido => (p.puerto.to_string(), SUAVE),
+        0 => ("apagado".into(), SUAVE),
+        1 => ("falló".into(), ROSA),
+        n => (format!("{n} fallaron"), ROSA),
+    };
+    let fin = derecha - 8.0 * e;
+    let ancho = escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[2], &estado, caja(fin - 120.0 * e, fin), c, DT_RIGHT);
+    if elegida {
+        flecha(v.lienzo.px(), w, derecha + 3.0 * e, y + FILA * e / 2.0, e);
+    }
+    let tope = fin - ancho - 12.0 * e;
+    let a = escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], &p.proyecto, caja(xt, tope), TEXTO, DT_LEFT);
+    let (detalle, c) = match () {
+        _ if !p.nota.is_empty() && !ocupado => (p.nota.clone(), AMBAR),
+        _ if !p.ruta.is_empty() => (format!("{} /{}", p.servicio, p.ruta), SUAVE),
+        _ if !p.encendido && !ocupado => (format!("Encender {}", p.servicio), SUAVE),
+        _ => (p.servicio.clone(), SUAVE),
+    };
+    escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], &detalle, caja(xt + a + 8.0 * e, tope), c, DT_LEFT);
+}
+
+/// Punta de flecha hacia la derecha: hay más acciones.
+fn flecha(px: &mut [u32], w: usize, cx: f32, cy: f32, e: f32) {
+    for y in (cy - 8.0 * e) as usize..(cy + 8.0 * e) as usize {
+        for x in (cx - 6.0 * e) as usize..(cx + 6.0 * e) as usize {
+            // Simétrica en vertical: basta la distancia a un trazo de (-2.2, 4.2) a (2.2, 0).
+            let (dx, dy) = (x as f32 + 0.5 - cx + 2.2 * e, (y as f32 + 0.5 - cy).abs() - 4.2 * e);
+            let (bx, by) = (4.4 * e, -4.2 * e);
+            let t = ((dx * bx + dy * by) / (bx * bx + by * by)).clamp(0.0, 1.0);
+            let k = (0.8 * e + 0.5 - ((dx - t * bx).powi(2) + (dy - t * by).powi(2)).sqrt()).clamp(0.0, 1.0);
+            if k > 0.0 {
+                cristal::sobre(&mut px[y * w + x], SUAVE, (k * 255.0) as u32);
+            }
+        }
     }
 }
 
@@ -364,8 +489,14 @@ fn lupa(px: &mut [u32], w: usize, cx: f32, cy: f32, e: f32) {
     }
 }
 
-/// Escribe una línea centrada en vertical. GDI dibuja blanco sobre negro y eso sirve de máscara.
-unsafe fn escribir(l: &mut Lienzo, trazo: &mut Lienzo, fuente: HFONT, t: &str, caja: (f32, f32, f32, f32), color: u32) -> f32 {
+/// Escribe una línea centrada en vertical y devuelve su ancho.
+/// GDI dibuja blanco sobre negro y eso sirve de máscara.
+unsafe fn escribir(
+    l: &mut Lienzo, trazo: &mut Lienzo, fuente: HFONT, t: &str, caja: (f32, f32, f32, f32), color: u32, alinear: DRAW_TEXT_FORMAT,
+) -> f32 {
+    if caja.2 < 1.0 {
+        return 0.0;
+    }
     let (x, y, w, h) = (caja.0 as usize, caja.1 as usize, (caja.2 as usize).min(trazo.w), (caja.3 as usize).min(trazo.h));
     trazo.px().fill(0);
     let antes = SelectObject(trazo.dc, fuente);
@@ -373,7 +504,7 @@ unsafe fn escribir(l: &mut Lienzo, trazo: &mut Lienzo, fuente: HFONT, t: &str, c
     SetTextColor(trazo.dc, 0xFFFFFF);
     let t = wide(t);
     let mut r = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-    DrawTextW(trazo.dc, t.as_ptr(), -1, &mut r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    DrawTextW(trazo.dc, t.as_ptr(), -1, &mut r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | alinear);
     let mut m = SIZE { cx: 0, cy: 0 };
     GetTextExtentPoint32W(trazo.dc, t.as_ptr(), t.len() as i32 - 1, &mut m);
     SelectObject(trazo.dc, antes);
@@ -417,9 +548,9 @@ unsafe fn preparar() -> Option<Vista> {
     let foto = Imagen { w, h, px: lienzo.px().to_vec() };
     let borrosa = foto.borrosa(radio(e));
     let tinte = cristal::tinte_para(&borrosa, medidas(e, FILAS, h).1);
-    let fuente = |alto: f32| {
+    let fuente = |alto: f32, peso: u32| {
         CreateFontW(
-            -(alto * e).round() as i32, 0, 0, 0, FW_NORMAL as i32, 0, 0, 0, DEFAULT_CHARSET as _, OUT_DEFAULT_PRECIS as _,
+            -(alto * e).round() as i32, 0, 0, 0, peso as i32, 0, 0, 0, DEFAULT_CHARSET as _, OUT_DEFAULT_PRECIS as _,
             CLIP_DEFAULT_PRECIS as _, ANTIALIASED_QUALITY as _, 0, wide("Segoe UI Variable Text").as_ptr(),
         )
     };
@@ -433,7 +564,7 @@ unsafe fn preparar() -> Option<Vista> {
         fondo: Vec::new(),
         lienzo,
         trazo: Lienzo::nuevo(w, (CAMPO * e) as usize + 1)?,
-        fuentes: [fuente(16.5), fuente(14.0)],
+        fuentes: [fuente(16.5, FW_NORMAL), fuente(14.0, FW_NORMAL), fuente(13.0, FW_NORMAL), fuente(12.5, FW_SEMIBOLD)],
         iconos: HashMap::new(),
         raton: (p.x, p.y),
     })
@@ -462,9 +593,14 @@ unsafe fn mostrar(h: HWND, t0: i64) {
     ANTERIOR.store(GetForegroundWindow() as isize, Relaxed);
     let Some(vista) = preparar() else { return };
     let foto = micros(ahora() - t0);
+    let hay_enchufe = !enchufe().is_null();
     let viejo = ESTADO.with_borrow_mut(|s| {
         s.vista = Some(vista);
         s.texto.clear();
+        if !hay_enchufe {
+            s.enchufe = false; // se sabe que entiende estos mensajes cuando contesta
+            s.proyectos.clear();
+        }
         s.filtrar();
         s.indexado.is_none_or(|t| t.elapsed() > REINDEXAR_CADA)
     });
@@ -494,6 +630,55 @@ unsafe fn mostrar(h: HWND, t0: i64) {
     }
     if viejo {
         reindexar(h, Duration::ZERO);
+    }
+    pedir_proyectos(h);
+}
+
+/// Ventana de Enchufe, si está encendido.
+fn enchufe() -> HWND {
+    let clase = wide(if DEMO.load(Relaxed) { "VisoxKit.Enchufe.Demo" } else { "VisoxKit.Enchufe" });
+    unsafe { FindWindowW(clase.as_ptr(), null()) }
+}
+
+/// Pide los proyectos sin esperar: Enchufe contesta con otro mensaje cuando Docker responde.
+fn pedir_proyectos(h: HWND) {
+    let h = h as isize;
+    std::thread::spawn(move || unsafe {
+        let e = enchufe();
+        if !e.is_null() {
+            kit::enviar(e, h as HWND, kit::PEDIR_LISTA, "");
+        }
+    });
+}
+
+/// Abre el panel de Enchufe en las acciones del proyecto elegido.
+unsafe fn ver_acciones(h: HWND) {
+    let Some(p) = ESTADO.with_borrow(|s| s.proyecto().cloned()) else { return };
+    let e = enchufe();
+    let mut pid = 0;
+    GetWindowThreadProcessId(e, &mut pid);
+    AllowSetForegroundWindow(pid);
+    // Esta barra se cierra sola cuando Enchufe toma el foco.
+    if e.is_null() || !kit::enviar(e, h, kit::MOSTRAR, &format!("{}\t{}\t{}", p.id, p.ruta, ANTERIOR.load(Relaxed))) {
+        pedir_proyectos(h);
+    }
+}
+
+unsafe fn elegir_proyecto(h: HWND, p: &Proyecto) {
+    if let Some(enlace) = p.enlace() {
+        ESTADO.with_borrow_mut(|s| s.uso.sumar(&p.uso()));
+        AllowSetForegroundWindow(ASFW_ANY); // para que el navegador salga delante
+        let _ = hijo(&["--abrir", &enlace]);
+        ocultar(h, false);
+    } else if !p.avance.is_empty() {
+        // Ya se está encendiendo.
+    } else if p.encendido {
+        ver_acciones(h);
+    } else {
+        let e = enchufe();
+        if e.is_null() || !kit::enviar(e, h, kit::ENCENDER, &p.id) {
+            pedir_proyectos(h); // la lista era vieja
+        }
     }
 }
 
@@ -544,8 +729,12 @@ fn reindexar(h: HWND, espera: Duration) {
 }
 
 unsafe fn abrir_elegida(h: HWND) {
+    if let Some(p) = ESTADO.with_borrow(|s| s.proyecto().cloned()) {
+        return elegir_proyecto(h, &p);
+    }
     let id = ESTADO.with_borrow_mut(|s| {
-        let id = s.vistos.get(s.sel).map(|&i| s.apps[i].id.clone())?;
+        let &Visto::App(i) = s.vistos.get(s.sel)? else { return None };
+        let id = s.apps[i].id.clone();
         if id != SALIR {
             s.uso.sumar(&id);
         }
@@ -638,6 +827,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             });
             redibujar(h);
         }
+        WM_COPYDATA => {
+            let Some((kit::LISTA, t)) = kit::recibir(l).filter(|_| w as HWND == enchufe()) else { return 0 };
+            let Some((nuevos, docker)) = proyectos::leer(&t) else { return 0 };
+            ESTADO.with_borrow_mut(|s| {
+                (s.enchufe, s.docker) = (true, docker);
+                s.recibir(nuevos);
+            });
+            redibujar(h);
+            return 1;
+        }
         WM_FONDO => {
             let nuevo = FONDO.lock().ok().and_then(|mut f| f.take());
             let cambio = ESTADO.with_borrow_mut(|s| match (nuevo, &mut s.vista) {
@@ -666,7 +865,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             let mover = |n, vuelta| ESTADO.with_borrow_mut(|s| s.mover(n, vuelta));
             match w as u16 {
                 VK_ESCAPE => return { ocultar(h, true); 0 },
+                VK_RETURN if l >> 30 & 1 == 1 => return 0, // Enter mantenido no abre lo que acaba de encender
                 VK_RETURN => return { abrir_elegida(h); 0 },
+                VK_RIGHT => return { ver_acciones(h); 0 },
                 VK_DOWN => mover(1, true),
                 VK_UP => mover(-1, true),
                 VK_TAB => mover(if pulsada(VK_SHIFT) { -1 } else { 1 }, true),
@@ -700,7 +901,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     return false; // la ventana apareció bajo un ratón quieto
                 }
                 match s.fila_en(mx, my) {
-                    Some(f) if f != s.sel => { s.sel = f; true }
+                    Some((f, _)) if f != s.sel => { s.sel = f; true }
                     _ => false,
                 }
             });
@@ -708,10 +909,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 redibujar(h);
             }
         }
-        WM_LBUTTONUP => {
-            let toca = ESTADO.with_borrow_mut(|s| s.fila_en(mx, my).map(|f| s.sel = f).is_some());
-            if toca {
-                abrir_elegida(h);
+        WM_LBUTTONUP | WM_RBUTTONUP => {
+            let toca = ESTADO.with_borrow_mut(|s| {
+                let (f, en_flecha) = s.fila_en(mx, my)?;
+                s.sel = f;
+                Some(s.proyecto().is_some() && (en_flecha || msg == WM_RBUTTONUP))
+            });
+            match toca {
+                Some(true) => ver_acciones(h),
+                Some(false) if msg == WM_LBUTTONUP => abrir_elegida(h),
+                _ => {}
             }
         }
         WM_MOUSEWHEEL => {
@@ -807,5 +1014,61 @@ fn main() {
             DispatchMessageW(&m);
         }
         UnhookWindowsHookEx(g);
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    fn estado() -> Estado {
+        let mut s = Estado { docker: true, enchufe: true, ..Default::default() };
+        s.apps = ["Reloj", "Terminal", "Tiempo"].map(|n| App::propia(n, n)).into();
+        s.apps.iter_mut().for_each(|a| a.relleno = false);
+        s.proyectos = proyectos::leer(proyectos::pruebas::MUESTRA).unwrap().0;
+        s
+    }
+
+    fn escribe(s: &mut Estado, t: &str) -> Vec<String> {
+        s.texto = t.into();
+        s.filtrar();
+        let nombre = |v: &Visto| match v {
+            Visto::App(i) => s.apps[*i].nombre.clone(),
+            Visto::Proyecto(i) => format!("{} {}", s.proyectos[*i].proyecto, s.proyectos[*i].servicio),
+        };
+        s.vistos.iter().map(nombre).collect()
+    }
+
+    #[test]
+    fn mezcla_aplicaciones_y_proyectos_solo_al_escribir() {
+        let mut s = estado();
+        assert_eq!(escribe(&mut s, ""), ["Reloj", "Terminal", "Tiempo"]);
+        assert_eq!(escribe(&mut s, "tienda")[0], "Tienda Web");
+        assert_eq!(escribe(&mut s, "reloj"), ["Reloj"]);
+        assert_eq!(escribe(&mut s, "ti")[0], "Tiempo", "a igual coincidencia, primero la aplicación");
+    }
+
+    #[test]
+    fn la_lista_nueva_no_cambia_lo_elegido() {
+        let mut s = estado();
+        let todos = std::mem::take(&mut s.proyectos);
+        escribe(&mut s, "te");
+        assert_eq!(s.vistos[s.sel], Visto::App(1));
+        s.recibir(todos);
+        assert_eq!(s.vistos[s.sel], Visto::App(1));
+        s.recibir(vec![]);
+        assert_eq!(s.vistos[s.sel], Visto::App(1));
+    }
+
+    #[test]
+    fn al_encender_se_pasa_a_sus_servicios() {
+        let mut s = estado();
+        escribe(&mut s, "reservas");
+        assert!(!s.proyecto().unwrap().encendido);
+        let mas = "1\t1\ncr:4100\t\tReservas\tWeb\t4100\tew\t\t0\t\t\n";
+        s.recibir(proyectos::leer(mas).unwrap().0);
+        assert_eq!(s.proyecto().unwrap().enlace().unwrap(), "http://localhost:4100/");
+        s.recibir(vec![]);
+        assert!(s.proyecto().is_none() && s.sel == 0);
     }
 }

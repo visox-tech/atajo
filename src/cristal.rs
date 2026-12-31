@@ -275,8 +275,10 @@ mod pruebas {
     fn el_texto_se_lee_sobre_negro_gris_y_blanco() {
         for gris in [0, 13, 90, 128, 200, 255] {
             let (l, w) = panel(gris);
-            let c = contraste(l[100 * w + 150], 0xF3F0FA);
-            assert!(c >= 4.5, "fondo {gris}: contraste {c:.1}");
+            for texto in [crate::TEXTO, crate::SUAVE, crate::AMBAR, crate::VERDE, crate::ROSA] {
+                let c = contraste(l[100 * w + 150], texto);
+                assert!(c >= 4.5, "fondo {gris}, texto {texto:06x}: contraste {c:.1}");
+            }
         }
     }
 

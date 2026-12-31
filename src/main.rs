@@ -55,6 +55,7 @@ const MOSAICOS: [u32; 8] = [0x7C4DDB, 0x2563C9, 0x0B7A75, 0xB4325F, 0xA84B12, 0x
 const WM_INDICE: u32 = WM_APP + 1;
 const WM_FONDO: u32 = WM_APP + 2;
 const WM_VOLCAR: u32 = WM_APP + 3; // solo con --medir
+const WM_MOSTRAR: u32 = WM_APP + 4;
 /// Pausa entre fotos del fondo: con movimiento y cuando lleva un segundo quieto.
 const CUADRO: [Duration; 2] = [Duration::from_millis(33), Duration::from_millis(66)];
 const SALIR: &str = "atajo:salir";
@@ -810,6 +811,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 mostrar(h, T0.load(Relaxed))
             }
         }
+        WM_MOSTRAR if IsWindowVisible(h) == 0 => {
+            mostrar(h, ahora());
+            // Si lo pidió un programa en segundo plano, Windows no cede el foco: visible no respondería a Esc.
+            if GetForegroundWindow() != h && !DEMO.load(Relaxed) {
+                ocultar(h, false);
+            }
+        }
         WM_ACTIVATE if (w & 0xFFFF) as u32 == WA_INACTIVE && !DEMO.load(Relaxed) => ocultar(h, false),
         WM_INDICE => {
             ESTADO.with_borrow_mut(|s| {
@@ -966,7 +974,12 @@ fn main() {
             return;
         }
         if !abierta.is_null() {
-            return; // ya está en marcha
+            // Ya está en marcha: abrirlo otra vez, por ejemplo desde el menú Inicio, muestra la barra.
+            let mut pid = 0;
+            GetWindowThreadProcessId(abierta, &mut pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(abierta, WM_MOSTRAR, 0, 0);
+            return;
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let inst = GetModuleHandleW(null());
@@ -1005,8 +1018,9 @@ fn main() {
         // Al iniciar sesión hay mucho cargando: la lista guardada sirve y se actualiza más tarde.
         let espera = if args.iter().any(|a| a == "--inicio") { 60 } else { 0 };
         reindexar(h, Duration::from_secs(espera));
-        if demo {
-            mostrar(h, ahora());
+        // Si lo abrió una persona, la barra aparece; al iniciar sesión o al medir, espera la tecla.
+        if demo || args.is_empty() {
+            PostMessageW(h, WM_MOSTRAR, 0, 0);
         }
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {

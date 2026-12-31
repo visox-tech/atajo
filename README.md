@@ -14,7 +14,7 @@
 
 ## Inicio rápido
 
-Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.2.1-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
+Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.3.0-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File instalar.ps1
@@ -42,6 +42,12 @@ Si tienes [Enchufe](https://github.com/visox-tech/enchufe) 0.2.0 o posterior enc
 
 Sin Enchufe, Atajo funciona igual, solo con aplicaciones.
 
+### Enciende Docker sin salir de la barra
+
+![Con Docker apagado, al escribir «tienda» aparece la opción de encenderlo](docs/images/docker.png)
+
+Si Docker está apagado y lo que escribes no coincide con nada, Atajo ofrece encenderlo. Pulsa `Enter` y, cuando responda, tus proyectos aparecen ahí mismo. También sale al escribir `docker`. Necesita Enchufe 0.3.0 y Docker Desktop.
+
 ### Cristal que sigue el fondo
 
 ![La misma barra sobre un fondo claro, con el texto legible](docs/images/fondo-claro.png)
@@ -52,7 +58,7 @@ El fondo se ve en vivo a través de la barra y se oscurece lo necesario para que
 |---|---|
 | `Win` + `Espacio` | Abre y cierra |
 | `↑` `↓` `Tab` `AvPág` `RePág` | Elige |
-| `Enter` o clic | Abre la aplicación o el proyecto, o enciende el proyecto |
+| `Enter` o clic | Abre la aplicación o el proyecto, o enciende el proyecto o Docker |
 | `→` o clic derecho | Acciones del proyecto en Enchufe |
 | `Esc` o clic fuera | Cierra |
 | `salir` + `Enter` | Apaga Atajo |
@@ -67,11 +73,12 @@ Las capturas son de la aplicación real con una lista corta de programas de Wind
 - **Cambio de idioma:** mientras está encendido, Win + Espacio no cambia la distribución del teclado.
 - **Pantalla:** lee lo que hay detrás de la barra solo mientras está abierta, para dibujar el cristal. No lo guarda.
 - **Datos:** en `%LOCALAPPDATA%\VisoxKit\Atajo` quedan la lista de aplicaciones y cuántas veces abres cada una, también los proyectos. No usa internet.
-- **Enchufe:** se hablan con mensajes de Windows dentro de tu sesión. Atajo solo abre direcciones de `localhost` y solo puede pedirle encender o mostrar, nunca detener.
+- **Enchufe:** se hablan con mensajes de Windows dentro de tu sesión. Atajo solo abre direcciones de `localhost` y solo puede pedirle encender un proyecto o Docker, o mostrar; nunca detener.
 - **Capturas:** la barra no sale en capturas, grabaciones ni pantalla compartida.
 
 ### Límites conocidos
 
+- Al terminar de arrancar, Docker Desktop abre su ventana y la barra se cierra. Para evitarlo, desactiva en Docker Desktop, Settings → General, la apertura del Dashboard al iniciar.
 - No abre encima de ventanas ejecutadas como administrador.
 - No se ha probado con juegos que usan anti-cheat. Apágalo antes de jugar.
 - No se ha probado con monitores de escalas distintas.

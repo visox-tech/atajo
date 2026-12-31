@@ -51,7 +51,9 @@ def correr():
     docs = datos / "ejemplo/Documentos"
     for x in ("Negocio/Presupuesto 2026.xlsx", "Negocio/Contrato de alquiler.pdf", "Universidad/Tesis/Presupuesto de tesis.docx", "Universidad/Tesis/Capítulo 1.docx", "Viajes/Presupuesto Cusco.pdf"):
         (docs / x).parent.mkdir(parents=True, exist_ok=True); (docs / x).write_text("")
-    subprocess.run([str(EXE), "--archivos", str(docs)], env=os.environ | {"LOCALAPPDATA": str(datos)}, check=True)
+    codigo = datos / "ejemplo/Proyectos"
+    for x in ("recetas-web", "recetas-app", "blog"): (codigo / x).mkdir(parents=True); (codigo / x / "package.json").write_text("{}")
+    subprocess.run([str(EXE), "--archivos", str(docs), str(codigo)], env=os.environ | {"LOCALAPPDATA": str(datos)}, check=True)
     t = tk.Tk(); t.overrideredirect(True); an, al = t.winfo_screenwidth(), t.winfo_screenheight(); t.geometry(f"{an}x{al}+0+0"); t.attributes("-topmost", True)
     oscuro = ImageTk.PhotoImage(fondo(an, al)); claro = Image.new("RGB", (an, al), "white"); d = ImageDraw.Draw(claro)
     for i, col in enumerate(("#6b3fa0", "#2563c9", "#0b7a75", "#b4325f", "#a84b12")): d.rounded_rectangle((an // 2 - 640 + i * 262, 40, an // 2 - 410 + i * 262, 900), 40, fill=col)
@@ -75,6 +77,8 @@ def correr():
         espera(.8); foto("portada.png"); escribe("clcu"); foto("buscar.png"); escribe("\b" * 4)
         escribe("presup"); foto("archivos.png"); escribe("\b" * 6)
         for i, x in enumerate(("15% de 1,250", "5 km a millas", "contrato de alq")): escribe(x); foto("cuentas.png" if i == 0 else f"c{i}.png", SAL if i == 0 else privado); escribe("\b" * len(x))
+        escribe("terminal rec"); foto("terminal.png"); escribe("\b" * 12)
+        escribe("vaciar"); tecla(0x0D); foto("ordenes.png"); escribe("\b" * 6)
         escribe("teclas"); tecla(0x0D); foto("teclas.png"); tecla(0x1B)
         if e:
             di = lambda que, bien: print("BIEN " if bien else "FALLA", que); visible = lambda: bool(u.IsWindowVisible(c.c_void_p(u.FindWindowW("VisoxKit.Enchufe.Demo", None))))

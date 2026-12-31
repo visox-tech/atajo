@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::*;
 use crate::buscar;
 use crate::indice::{carpeta, imagen, numero, segundos, texto, LADO};
 
-const FIRMA: &[u8; 8] = b"ATAJOF\0\x01";
+const FIRMA: &[u8; 8] = b"ATAJOF\0\x02";
 /// El Escritorio y Descargas se leen al momento: el resto cambia menos.
 const CADA: Duration = Duration::from_secs(2 * 3600);
 /// Cada cuánto se vuelven a pedir los iconos, por si cambió el programa de un tipo de archivo.
@@ -26,11 +26,16 @@ const PROYECTO: [&str; 8] = [".git", "package.json", "cargo.toml", "composer.jso
 const NIVELES: u8 = 3;
 const GENERADAS: [&str; 7] = ["node_modules", "__pycache__", "venv", "target", "dist", "build", "vendor"];
 const DOCUMENTOS: [&str; 14] = ["pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "md", "csv", "psd", "fig"];
+/// Hasta dónde se buscan carpetas de código fuera de las tuyas, y qué no se mira.
+const HONDURA: u8 = 5;
+const AJENAS: [&str; 2] = ["AppData", "pkg"];
 const SIN_INTERES: [&str; 8] = ["lnk", "url", "ini", "tmp", "part", "crdownload", "db", "dat"];
 
 pub struct Archivo {
     pub ruta: String,
     pub carpeta: bool,
+    /// Carpeta con un proyecto de código.
+    pub codigo: bool,
     clave: String,
 }
 
@@ -47,7 +52,7 @@ pub struct Lista {
 impl Archivo {
     fn nuevo(ruta: String, carpeta: bool) -> Self {
         let clave = buscar::normalizar(nombre(&ruta));
-        Archivo { ruta, carpeta, clave }
+        Archivo { ruta, carpeta, codigo: false, clave }
     }
 
     pub fn nombre(&self) -> &str {
@@ -132,7 +137,7 @@ pub fn leer() -> io::Result<Lista> {
     for _ in 0..numero(&mut f)?.min(TOPE) {
         let t = texto(&mut f)?;
         let (es, ruta) = t.split_at_checked(1).ok_or(io::ErrorKind::InvalidData)?;
-        l.todos.push(Archivo::nuevo(ruta.into(), es == "/"));
+        l.todos.push(Archivo { codigo: es == ">", ..Archivo::nuevo(ruta.into(), es != " ") });
     }
     let mut nuevos: Vec<(SystemTime, String, bool)> = Vec::new();
     for r in frescas.iter().filter(|r| !r.is_empty()) {
@@ -151,6 +156,7 @@ struct Entrada {
     fecha: SystemTime,
     ruta: String,
     carpeta: bool,
+    codigo: bool,
 }
 
 /// Entrega lo que hay en una carpeta. `proyecto` son los niveles que quedan dentro de una carpeta de código.
@@ -174,18 +180,44 @@ fn entradas(d: &Path, proyecto: Option<u8>, mut dar: impl FnMut(Entrada)) -> Opt
         };
         // Una ruta que no se puede escribir como texto no se podría volver a abrir.
         if let (false, Some(ruta)) = (sobra, e.path().to_str()) {
-            dar(Entrada { fecha: m.modified().unwrap_or(SystemTime::UNIX_EPOCH), ruta: ruta.into(), carpeta: m.is_dir() });
+            dar(Entrada { fecha: m.modified().unwrap_or(SystemTime::UNIX_EPOCH), ruta: ruta.into(), carpeta: m.is_dir(), codigo: false });
         }
     }
     dentro
 }
 
+/// Carpetas de código en el resto de la carpeta de usuario. Solo la carpeta, no lo de dentro.
+fn codigo(base: &Path, evitar: &[PathBuf]) -> Vec<Entrada> {
+    let mut v = Vec::new();
+    let mut pila = vec![(base.to_path_buf(), 0)];
+    while let Some((d, nivel)) = pila.pop() {
+        let mut dentro = Vec::new();
+        let es_codigo = entradas(&d, None, |e| dentro.push(e)).is_some();
+        if es_codigo && nivel > 0 {
+            if let (Some(ruta), Ok(m)) = (d.to_str(), fs::metadata(&d)) {
+                v.push(Entrada { fecha: m.modified().unwrap_or(SystemTime::UNIX_EPOCH), ruta: ruta.into(), carpeta: true, codigo: true });
+            }
+        } else if nivel < HONDURA {
+            let sirve = |e: &Entrada| {
+                let n = nombre(&e.ruta);
+                e.carpeta && !AJENAS.contains(&n) && !GENERADAS.contains(&n) && !n.starts_with("OneDrive") && !evitar.contains(&PathBuf::from(&e.ruta))
+            };
+            pila.extend(dentro.iter().filter(|e| sirve(e)).map(|e| (PathBuf::from(&e.ruta), nivel + 1)));
+        }
+    }
+    v
+}
+
 fn recorrer(raices: &[PathBuf]) -> Vec<Entrada> {
     let mut v: Vec<Entrada> = Vec::new();
+    let mut proyectos: HashSet<PathBuf> = HashSet::new();
     let mut pila: Vec<(PathBuf, Option<u8>)> = raices.iter().map(|r| (r.clone(), None)).collect();
     while let Some((d, niveles)) = pila.pop() {
         let desde = v.len();
         let dentro = entradas(&d, niveles, |e| v.push(e));
+        if niveles.is_none() && dentro.is_some() {
+            proyectos.insert(d);
+        }
         if v.len() > TOPE {
             break;
         }
@@ -194,8 +226,14 @@ fn recorrer(raices: &[PathBuf]) -> Vec<Entrada> {
         }
     }
     v.truncate(TOPE);
-    v.sort_by(|a, b| b.fecha.cmp(&a.fecha));
+    v.iter_mut().filter(|e| e.carpeta).for_each(|e| e.codigo = proyectos.contains(Path::new(&e.ruta)));
     v
+}
+
+/// Una lista de otra versión no se entiende: hay que rehacerla ya.
+fn entendible() -> bool {
+    let mut firma = [0; 8];
+    File::open(archivo()).and_then(|mut f| f.read_exact(&mut firma)).is_ok() && &firma == FIRMA
 }
 
 /// Escritorio, Descargas, Documentos, Imágenes, Videos y Música, estén donde estén.
@@ -212,12 +250,19 @@ fn conocidas() -> Vec<PathBuf> {
 /// Rehace la lista si ya es vieja. Con `raices` recorre solo esas, siempre.
 pub fn indexar(raices: &[String]) -> Result<usize, Box<dyn std::error::Error>> {
     let edad = fs::metadata(archivo()).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-    if raices.is_empty() && edad.is_some_and(|e| e < CADA) {
+    if raices.is_empty() && entendible() && edad.is_some_and(|e| e < CADA) {
         return Ok(0);
     }
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let casa = std::env::var_os("USERPROFILE").filter(|_| raices.is_empty()).map(PathBuf::from);
     let raices: Vec<PathBuf> = if raices.is_empty() { conocidas() } else { raices.iter().map(PathBuf::from).collect() };
-    let v = recorrer(&raices);
+    let mut v = recorrer(&raices);
+    if let Some(casa) = casa {
+        v.extend(codigo(&casa, &raices));
+        let mut ya = HashSet::new();
+        v.retain(|e| ya.insert(e.ruta.clone()));
+    }
+    v.sort_by(|a, b| b.fecha.cmp(&a.fecha));
 
     // Un icono por tipo, tomado de cualquier archivo suyo. Los dos primeros sirven de reserva.
     let mut previos = leer().ok().filter(|l| segundos().saturating_sub(l.fecha) < ICONOS_CADA).unwrap_or_default();
@@ -251,7 +296,7 @@ pub fn indexar(raices: &[String]) -> Result<usize, Box<dyn std::error::Error>> {
         px.iter().for_each(|p| b.extend(p.to_le_bytes()));
     }
     b.extend((v.len() as u32).to_le_bytes());
-    v.iter().for_each(|e| poner(&mut b, &format!("{}{}", if e.carpeta { "/" } else { " " }, e.ruta)));
+    v.iter().for_each(|e| poner(&mut b, &format!("{}{}", if e.codigo { ">" } else if e.carpeta { "/" } else { " " }, e.ruta)));
     fs::create_dir_all(carpeta())?;
     let nuevo = archivo().with_extension("nuevo");
     File::create(&nuevo)?.write_all(&b)?;
@@ -300,6 +345,10 @@ pub mod pruebas {
         }
         let mut v: Vec<String> = recorrer(&[d.clone()]).iter().filter(|e| !e.carpeta).map(|e| e.ruta[d.to_str().unwrap().len() + 1..].replace('\\', "/")).collect();
         v.sort();
+        let es = |v: Vec<Entrada>| v.into_iter().filter(|e| e.codigo).map(|e| nombre(&e.ruta).to_owned()).collect::<Vec<_>>();
+        assert_eq!(es(recorrer(&[d.clone()])), ["app"]);
+        assert_eq!(es(codigo(&d, &[])), ["app"]);
+        assert!(es(codigo(&d, &[d.join("app")])).is_empty(), "lo que ya se recorrió no se repite");
         fs::remove_dir_all(&d).unwrap();
         assert_eq!(v, ["Tesis/capitulo 1.docx", "app/README.md", "app/a/b/c/hondo.pdf", "build/plano.pdf", "foto.png"]);
     }

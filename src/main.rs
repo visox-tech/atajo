@@ -1,4 +1,4 @@
-//! Atajo: Win + Espacio (o la combinación que elijas), unas letras y Enter para abrir una aplicación, un archivo o un proyecto local, o hacer una cuenta.
+//! Atajo: Win + Espacio (o la combinación que elijas), unas letras y Enter para abrir una aplicación, un archivo o un proyecto local, hacer una cuenta o dar una orden al equipo.
 #![windows_subsystem = "windows"]
 
 mod archivos;
@@ -7,6 +7,7 @@ mod cristal;
 mod cuentas;
 mod indice;
 mod kit;
+mod ordenes;
 mod proyectos;
 mod tecla;
 
@@ -29,6 +30,7 @@ use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Performance::*;
+use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
@@ -38,6 +40,7 @@ use archivos::{Archivo, Lista};
 use cristal::{Caja, Imagen};
 use cuentas::Calculo;
 use indice::{App, Uso};
+use ordenes::{Fase, BLOQUEAR, CAMBIAR, PAPELERA, SALIR, SUSPENDER};
 use proyectos::{Motor, Proyecto};
 use tecla::Tecla;
 
@@ -50,6 +53,7 @@ const FILAS: usize = 6;
 const MARGEN: f32 = 28.0; // sitio para la sombra
 const RADIO: f32 = 20.0;
 const ICONO: f32 = 22.0;
+const LETRA: &str = "Segoe UI Variable Text";
 
 const TEXTO: u32 = 0xF3F0FA;
 const SUAVE: u32 = 0xD9D3E6;
@@ -67,12 +71,11 @@ const WM_VOLCAR: u32 = WM_APP + 3; // solo con --medir
 const WM_MOSTRAR: u32 = WM_APP + 4;
 const WM_ARCHIVOS: u32 = WM_APP + 5;
 const WM_ELEGIDA: u32 = WM_APP + 6;
+const WM_ORDEN: u32 = WM_APP + 7;
 /// Archivos que se muestran como mucho: con más, conviene escribir otra letra.
 const ARCHIVOS: usize = 30;
 /// Pausa entre fotos del fondo: con movimiento y cuando lleva un segundo quieto.
 const CUADRO: [Duration; 2] = [Duration::from_millis(33), Duration::from_millis(66)];
-const SALIR: &str = "atajo:salir";
-const CAMBIAR: &str = "atajo:teclas";
 const REINDEXAR_CADA: Duration = Duration::from_secs(600);
 
 /// Tecla sin uso. El gancho cambia Win + Espacio por Win + esta tecla, que sí está registrada
@@ -98,6 +101,8 @@ static DEMO: AtomicBool = AtomicBool::new(false);
 static INDEXANDO: AtomicBool = AtomicBool::new(false);
 static LEYENDO: AtomicBool = AtomicBool::new(false);
 static LEIDOS: Mutex<Option<Lista>> = Mutex::new(None);
+/// Cómo terminó de contar o de vaciar la papelera.
+static FASE: Mutex<Option<Fase>> = Mutex::new(None);
 /// Cambia al abrir y al cerrar: el hilo que sigue el fondo termina cuando ya no es el suyo.
 static APERTURA: AtomicUsize = AtomicUsize::new(0);
 static FILAS_VISTAS: AtomicUsize = AtomicUsize::new(FILAS);
@@ -244,8 +249,8 @@ struct Vista {
     fondo: Vec<u32>,
     lienzo: Lienzo,
     trazo: Lienzo,
-    /// Campo, filas, puertos y letra del mosaico.
-    fuentes: [HFONT; 4],
+    /// Campo, filas, puertos, letra del mosaico y dibujos.
+    fuentes: [HFONT; 5],
     iconos: HashMap<usize, Option<Vec<u32>>>,
     /// Los de cada tipo de archivo.
     tipos: HashMap<usize, Vec<u32>>,
@@ -266,6 +271,8 @@ enum Visto {
     App(usize),
     Proyecto(usize),
     Archivo(usize),
+    /// Abrir una terminal en esa carpeta de la lista de archivos.
+    Terminal(usize),
     Calculo,
     /// Docker está apagado y Enchufe puede encenderlo.
     Docker,
@@ -286,6 +293,8 @@ struct Estado {
     /// Otra aplicación tiene la combinación: Atajo solo se abre desde el menú Inicio.
     sin_tecla: bool,
     cambio: Option<Cambio>,
+    /// Orden que espera confirmación o está en marcha, y cómo va.
+    orden: Option<(&'static str, Fase)>,
     apps: Vec<App>,
     /// Los últimos que contó Enchufe. Quedan de una apertura a otra para no esperar.
     proyectos: Vec<Proyecto>,
@@ -316,12 +325,13 @@ impl Estado {
 
     /// Las acciones de Atajo van al final de la lista de aplicaciones.
     fn poner_propias(&mut self) {
-        self.apps.retain(|a| a.id != SALIR && a.id != CAMBIAR);
-        self.apps.push(App::propia("Salir de Atajo", SALIR));
-        let mut c = App::propia(&format!("Cambiar teclas · {}", self.tecla), CAMBIAR);
-        c.clave = "cambiar teclas combinacion teclado atajo".into();
-        c.relleno = false;
-        self.apps.push(c);
+        self.apps.retain(|a| ordenes::dibujo(&a.id).is_none());
+        for (id, nombre, clave, _) in ordenes::PROPIAS {
+            let nombre = if id == CAMBIAR { format!("{nombre} · {}", self.tecla) } else { nombre.into() };
+            let mut a = App::propia(&nombre, id);
+            (a.clave, a.relleno) = (clave.into(), id == SALIR);
+            self.apps.push(a);
+        }
     }
 
     fn filtrar(&mut self) {
@@ -338,7 +348,7 @@ impl Estado {
             .apps
             .iter()
             .enumerate()
-            .filter(|(_, a)| !(vacio && (a.relleno || a.id == CAMBIAR)))
+            .filter(|(_, a)| !(vacio && (a.relleno || ordenes::dibujo(&a.id).is_some())))
             .filter_map(|(i, a)| {
                 let uso = self.uso.veces(&a.id);
                 let p = buscar::puntos(&a.clave, &b)?;
@@ -377,6 +387,22 @@ impl Estado {
                 })
                 .collect();
             f.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
+            v.extend(f.into_iter().take(ARCHIVOS));
+        }
+        if let (Some(l), Some(q)) = (&self.archivos, ordenes::carpeta_para_terminal(&b)) {
+            let mut f: Vec<_> = l
+                .todos
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.carpeta)
+                .filter_map(|(i, a)| {
+                    let uso = self.uso.veces(&format!("terminal:{}", a.ruta));
+                    let p = a.puntos(q)? + if a.codigo { 500 } else { 350 } + (uso.0.min(20) * 3) as i32;
+                    Some((p, uso, i, Visto::Terminal(i)))
+                })
+                .collect();
+            f.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
+            al_final &= f.is_empty();
             v.extend(f.into_iter().take(ARCHIVOS));
         }
         if self.calculo.is_some() {
@@ -447,6 +473,7 @@ impl Estado {
         } else if self.sel >= self.desde + FILAS {
             self.desde = self.sel + 1 - FILAS;
         }
+        self.orden = None;
     }
 
     /// Fila bajo el ratón y si está sobre la flecha de acciones.
@@ -507,7 +534,7 @@ impl Estado {
                     Some(Cambio::Eligiendo(e) | Cambio::Listo(e)) => e,
                     None => "",
                 },
-                0..=2 => "Leyendo tus aplicaciones…",
+                n if n <= ordenes::PROPIAS.len() => "Leyendo tus aplicaciones…",
                 _ if self.enchufe && self.motor != Motor::Encendido => "Sin resultados. Docker está apagado",
                 _ => "Sin resultados",
             };
@@ -536,12 +563,18 @@ impl Estado {
                         v.tipos.entry(t).or_insert_with(|| cristal::escalar(px, indice::LADO, lado));
                         t
                     });
-                    fila_dato(v, tipo, [a.nombre(), &a.lugar(), ""], n == self.sel, x0, y, panel.x + panel.w - 20.0 * e);
+                    fila_dato(v, tipo, "", [a.nombre(), &a.lugar(), ""], n == self.sel, x0, y, panel.x + panel.w - 20.0 * e);
+                    continue;
+                }
+                Visto::Terminal(i) => {
+                    let Some(l) = &self.archivos else { continue };
+                    let a = &l.todos[i];
+                    fila_dato(v, None, ordenes::TERMINAL, [a.nombre(), &a.lugar(), "Abrir terminal"], false, x0, y, panel.x + panel.w - 20.0 * e);
                     continue;
                 }
                 Visto::Calculo => {
                     let t = self.calculo.as_ref().map_or("", |c| &c.texto);
-                    fila_dato(v, None, [t, "", "Enter copia"], false, x0, y, panel.x + panel.w - 20.0 * e);
+                    fila_dato(v, None, "=", [t, "", "Enter copia"], false, x0, y, panel.x + panel.w - 20.0 * e);
                     continue;
                 }
                 Visto::Docker => {
@@ -552,7 +585,12 @@ impl Estado {
             };
             let lado = (ICONO * e).round() as usize;
             let app = &self.apps[i];
-            if let Some(ic) = v.iconos.entry(i).or_insert_with(|| if app.id == SALIR || app.id == CAMBIAR { None } else { indice::icono(app, lado) }) {
+            if let Some(d) = ordenes::dibujo(&app.id) {
+                let fase = self.orden.as_ref().filter(|o| o.0 == app.id).map(|o| &o.1);
+                fila_dato(v, None, d, ordenes::textos(&app.id, &app.nombre, fase), false, x0, y, panel.x + panel.w - 20.0 * e);
+                continue;
+            }
+            if let Some(ic) = v.iconos.entry(i).or_insert_with(|| indice::icono(app, lado)) {
                 let (ix, iy) = (x0 as usize, (y + (FILA * e - lado as f32) / 2.0) as usize);
                 cristal::pegar(v.lienzo.px(), w, ic, lado, ix, iy);
             }
@@ -612,8 +650,9 @@ unsafe fn fila_proyecto(v: &mut Vista, p: &Proyecto, elegida: bool, x0: f32, y: 
     escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], &detalle, caja(xt + a + 8.0 * e, tope), c, DT_LEFT);
 }
 
-/// Fila de un archivo, con el icono de su tipo, o de un resultado, con un «=». Textos: nombre, detalle y nota.
-unsafe fn fila_dato(v: &mut Vista, tipo: Option<usize>, [nombre, detalle, nota]: [&str; 3], con_flecha: bool, x0: f32, y: f32, derecha: f32) {
+/// Fila con el icono de un tipo de archivo o, si no hay, un signo o dibujo en su mosaico. Textos: nombre, detalle y nota.
+#[allow(clippy::too_many_arguments)]
+unsafe fn fila_dato(v: &mut Vista, tipo: Option<usize>, signo: &str, [nombre, detalle, nota]: [&str; 3], con_flecha: bool, x0: f32, y: f32, derecha: f32) {
     let (e, w) = (v.esc, v.lienzo.w);
     let xt = x0 + 32.0 * e;
     let caja = |x: f32, hasta: f32| (x, y, hasta - x, FILA * e);
@@ -623,7 +662,8 @@ unsafe fn fila_dato(v: &mut Vista, tipo: Option<usize>, [nombre, detalle, nota]:
         cristal::pegar(v.lienzo.px(), w, px, lado as usize, ix as usize, iy as usize);
     } else {
         cristal::relleno(v.lienzo.px(), w, Caja { x: ix, y: iy, w: lado, h: lado, r: 7.0 * e }, MOSAICOS[0], 0.95);
-        escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[3], "=", (ix, iy, lado, lado), 0xFFFFFF, DT_CENTER);
+        let fuente = v.fuentes[if signo.starts_with(|c| c >= '\u{E000}') { 4 } else { 3 }];
+        escribir(&mut v.lienzo, &mut v.trazo, fuente, signo, (ix, iy, lado, lado), 0xFFFFFF, DT_CENTER);
     }
     let fin = derecha - 8.0 * e;
     let ancho = if nota.is_empty() { 0.0 } else { escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[2], nota, caja(fin - 120.0 * e, fin), SUAVE, DT_RIGHT) };
@@ -732,10 +772,10 @@ unsafe fn preparar() -> Option<Vista> {
     let foto = Imagen { w, h, px: lienzo.px().to_vec() };
     let borrosa = foto.borrosa(radio(e));
     let tinte = cristal::tinte_para(&borrosa, medidas(e, FILAS, h).1);
-    let fuente = |alto: f32, peso: u32| {
+    let fuente = |alto: f32, peso: u32, cara: &str| {
         CreateFontW(
             -(alto * e).round() as i32, 0, 0, 0, peso as i32, 0, 0, 0, DEFAULT_CHARSET as _, OUT_DEFAULT_PRECIS as _,
-            CLIP_DEFAULT_PRECIS as _, ANTIALIASED_QUALITY as _, 0, wide("Segoe UI Variable Text").as_ptr(),
+            CLIP_DEFAULT_PRECIS as _, ANTIALIASED_QUALITY as _, 0, wide(cara).as_ptr(),
         )
     };
     Some(Vista {
@@ -748,7 +788,10 @@ unsafe fn preparar() -> Option<Vista> {
         fondo: Vec::new(),
         lienzo,
         trazo: Lienzo::nuevo(w, (CAMPO * e) as usize + 1)?,
-        fuentes: [fuente(16.5, FW_NORMAL), fuente(14.0, FW_NORMAL), fuente(13.0, FW_NORMAL), fuente(12.5, FW_SEMIBOLD)],
+        fuentes: [
+            fuente(16.5, FW_NORMAL, LETRA), fuente(14.0, FW_NORMAL, LETRA), fuente(13.0, FW_NORMAL, LETRA), fuente(12.5, FW_SEMIBOLD, LETRA),
+            fuente(12.0, FW_NORMAL, "Segoe Fluent Icons"),
+        ],
         iconos: HashMap::new(),
         tipos: HashMap::new(),
         raton: (p.x, p.y),
@@ -785,6 +828,7 @@ unsafe fn mostrar(h: HWND, t0: i64) {
         s.vista = Some(vista);
         s.texto.clear();
         s.cambio = None;
+        s.orden = None;
         s.sin_tecla = sigue_ocupada;
         if !hay_enchufe {
             s.enchufe = false; // se sabe que entiende estos mensajes cuando contesta
@@ -910,7 +954,7 @@ unsafe fn elegir_proyecto(h: HWND, p: &Proyecto) {
         // Ya se está encendiendo.
     } else if p.encendido {
         ver_acciones(h);
-    } else {
+    } else if DEMO.load(Relaxed) || !ensayo("encender proyecto") {
         let e = enchufe();
         if e.is_null() || !kit::enviar(e, h, kit::ENCENDER, &p.id) {
             pedir_proyectos(h); // la lista era vieja
@@ -918,12 +962,81 @@ unsafe fn elegir_proyecto(h: HWND, p: &Proyecto) {
     }
 }
 
+/// Con --medir no se toca el equipo ni tus proyectos: solo se anota lo que se habría hecho.
+fn ensayo(que: &str) -> bool {
+    let es = MEDIR.load(Relaxed);
+    if es {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(indice::carpeta().join("ordenes.log")) {
+            let _ = writeln!(f, "{que}");
+        }
+    }
+    es
+}
+
+/// Hace algo lento en otro hilo y deja en la fila cómo terminó.
+fn avanzar(h: HWND, hacer: impl FnOnce() -> Fase + Send + 'static) {
+    let h = h as isize;
+    std::thread::spawn(move || {
+        let r = hacer();
+        if let Ok(mut f) = FASE.lock() {
+            *f = Some(r);
+        }
+        unsafe { PostMessageW(h as HWND, WM_ORDEN, 0, 0) };
+    });
+}
+
+/// Suspender y vaciar la papelera preguntan antes: la primera vez que se elige la fila, se convierte en la pregunta.
+unsafe fn ordenar(h: HWND, id: &'static str) {
+    let fase = ESTADO.with_borrow(|s| s.orden.as_ref().filter(|o| o.0 == id).map(|o| o.1.clone()));
+    let nueva = match (id, fase) {
+        (SUSPENDER, None) => Fase::Pregunta(Instant::now(), String::new()),
+        (PAPELERA, None) => {
+            avanzar(h, || {
+                // En un proceso aparte: la papelera carga bibliotecas que se quedarían en la barra.
+                let contar = || {
+                    let s = Command::new(std::env::current_exe().ok()?).arg("--papelera").output().ok()?;
+                    let t = String::from_utf8(s.stdout).ok()?;
+                    let (n, b) = t.trim().split_once(' ')?;
+                    Some((n.parse().ok()?, b.parse().ok()?))
+                };
+                match if MEDIR.load(Relaxed) { Some((37, 1_288_490_188)) } else { contar() } {
+                    Some((0, _)) => Fase::Fin("La papelera ya está vacía".into()),
+                    Some((n, b)) => Fase::Pregunta(Instant::now(), ordenes::contenido(n, b)),
+                    None => Fase::Fin("No se pudo leer la papelera".into()),
+                }
+            });
+            Fase::Contando
+        }
+        (_, Some(f)) if f.confirmable() => {
+            if id == SUSPENDER {
+                ocultar(h, true);
+                if !ensayo(if ordenes::suspension_moderna() { "suspender moderna" } else { "suspender" }) {
+                    let h = h as isize;
+                    std::thread::spawn(move || unsafe { ordenes::suspender(h as HWND) });
+                }
+                return;
+            }
+            avanzar(h, || {
+                let bien = ensayo("vaciar") || hijo(&["--vaciar"]).and_then(|mut c| c.wait()).is_ok_and(|s| s.success());
+                Fase::Fin(if bien { "Papelera vacía" } else { "No se pudo vaciar la papelera" }.into())
+            });
+            Fase::Haciendo
+        }
+        _ => return, // muy pronto para confirmar, o ya está en marcha
+    };
+    ESTADO.with_borrow_mut(|s| s.orden = Some((id, nueva)));
+    redibujar(h);
+}
+
 /// Pide a Enchufe que encienda Docker. La barra queda abierta: los proyectos salen aquí mismo.
 unsafe fn encender_docker(h: HWND) {
     // Quien escribe un nombre y pulsa Enter de corrido no llegó a leer que la única fila era Docker.
     let leida = ESTADO.with_borrow(|s| s.motor == Motor::Encendible && s.tecleado.is_none_or(|t| t.elapsed() > Duration::from_millis(400)));
+    if !leida || (!DEMO.load(Relaxed) && ensayo("docker")) {
+        return;
+    }
     let e = enchufe();
-    if leida && (e.is_null() || !kit::enviar(e, h, kit::ENCENDER_DOCKER, "")) {
+    if e.is_null() || !kit::enviar(e, h, kit::ENCENDER_DOCKER, "") {
         pedir_proyectos(h);
     }
 }
@@ -945,6 +1058,7 @@ unsafe fn ocultar(h: HWND, devolver_foco: bool) {
             s.vista = None;
             s.archivos = None;
             s.cambio = None;
+            s.orden = None;
             s.vistos.clear();
         }
     });
@@ -1012,10 +1126,29 @@ unsafe fn abrir_elegida(h: HWND) {
         let _ = hijo(&["--abrir", &uso]);
         return ocultar(h, false);
     }
+    let carpeta = ESTADO.with_borrow(|s| match s.vistos.get(s.sel)? {
+        Visto::Terminal(i) => Some(s.archivos.as_ref()?.todos.get(*i)?.ruta.clone()),
+        _ => None,
+    });
+    if let Some(ruta) = carpeta {
+        if ordenes::es_carpeta(&ruta) {
+            ESTADO.with_borrow_mut(|s| s.uso.sumar(&format!("terminal:{ruta}")));
+            AllowSetForegroundWindow(ASFW_ANY);
+            let _ = ordenes::terminal(&ruta);
+            return ocultar(h, false);
+        }
+        ESTADO.with_borrow_mut(|s| {
+            if let Some(l) = &mut s.archivos {
+                l.todos.retain(|a| a.ruta != ruta);
+            }
+            s.filtrar();
+        });
+        return redibujar(h);
+    }
     let id = ESTADO.with_borrow_mut(|s| {
         let &Visto::App(i) = s.vistos.get(s.sel)? else { return None };
         let id = s.apps[i].id.clone();
-        if id != SALIR && id != CAMBIAR {
+        if ordenes::dibujo(&id).is_none() {
             s.uso.sumar(&id);
         }
         Some(id)
@@ -1027,6 +1160,14 @@ unsafe fn abrir_elegida(h: HWND) {
             DestroyWindow(h);
         }
         Some(CAMBIAR) => elegir_tecla(h),
+        Some(SUSPENDER) => ordenar(h, SUSPENDER),
+        Some(PAPELERA) => ordenar(h, PAPELERA),
+        Some(BLOQUEAR) => {
+            ocultar(h, true);
+            if !ensayo("bloquear") {
+                LockWorkStation();
+            }
+        }
         Some(id) => {
             AllowSetForegroundWindow(ASFW_ANY); // para que la aplicación salga delante
             let _ = hijo(&["--abrir", id]);
@@ -1256,6 +1397,20 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 redibujar(h);
             }
         }
+        WM_ORDEN => {
+            let fase = FASE.lock().ok().and_then(|mut f| f.take());
+            // Si ya elegiste otra cosa, el resultado no se muestra.
+            let cambio = ESTADO.with_borrow_mut(|s| match (&mut s.orden, fase) {
+                (Some((PAPELERA, f @ (Fase::Contando | Fase::Haciendo))), Some(nueva)) => {
+                    *f = nueva;
+                    true
+                }
+                _ => false,
+            });
+            if cambio {
+                redibujar(h);
+            }
+        }
         WM_COPYDATA => {
             let Some((kit::LISTA, t)) = kit::recibir(l).filter(|_| w as HWND == enchufe()) else { return 0 };
             let Some((nuevos, motor, nota)) = proyectos::leer(&t) else { return 0 };
@@ -1323,11 +1478,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     _ => return false,
                 }
                 s.tecleado = Some(Instant::now());
+                s.orden = None;
                 s.filtrar();
                 true
             });
             if cambio {
                 redibujar(h);
+                if MEDIR.load(Relaxed) {
+                    // Las pruebas comprueban aquí que nadie más está escribiendo.
+                    ESTADO.with_borrow(|s| SetWindowTextW(h, wide(&s.texto).as_ptr()));
+                }
                 if ESTADO.with_borrow(|s| s.archivos.is_none()) {
                     leer_archivos(h);
                 }
@@ -1342,7 +1502,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     return false; // la ventana apareció bajo un ratón quieto
                 }
                 match s.fila_en(mx, my) {
-                    Some((f, _)) if f != s.sel => { s.sel = f; true }
+                    Some((f, _)) if f != s.sel => { (s.sel, s.orden) = (f, None); true }
                     _ => false,
                 }
             });
@@ -1353,7 +1513,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let toca = ESTADO.with_borrow_mut(|s| {
                 let (f, en_flecha) = s.fila_en(mx, my)?;
-                s.sel = f;
+                if std::mem::replace(&mut s.sel, f) != f {
+                    s.orden = None;
+                }
                 Some((s.proyecto().is_some() || s.archivo().is_some()) && (en_flecha || msg == WM_RBUTTONUP))
             });
             match toca {
@@ -1386,6 +1548,13 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--indexar") => std::process::exit(indice::indexar(args.get(1).is_some_and(|a| a == "nombres")).is_err() as i32),
         Some("--archivos") => std::process::exit(archivos::indexar(&args[1..]).is_err() as i32),
+        Some("--papelera") => {
+            if let Some((n, b)) = ordenes::papelera() {
+                println!("{n} {b}");
+            }
+            return;
+        }
+        Some("--vaciar") => std::process::exit(!ordenes::vaciar() as i32),
         Some("--abrir") => {
             let bien = args.get(1).is_some_and(|id| unsafe { abrir(id) });
             std::process::exit(!bien as i32)
@@ -1483,6 +1652,7 @@ mod pruebas {
             Visto::Proyecto(i) => format!("{} {}", s.proyectos[*i].proyecto, s.proyectos[*i].servicio),
             Visto::Docker => "Docker".into(),
             Visto::Archivo(i) => s.archivos.as_ref().unwrap().todos[*i].nombre().into(),
+            Visto::Terminal(i) => format!("> {}", s.archivos.as_ref().unwrap().todos[*i].nombre()),
             Visto::Calculo => format!("= {}", s.calculo.as_ref().unwrap().texto),
         };
         s.vistos.iter().map(nombre).collect()
@@ -1559,6 +1729,34 @@ mod pruebas {
         assert!(escribe(&mut s, "4000").iter().all(|x| !x.starts_with('=')));
         escribe(&mut s, "reloj");
         assert!(s.calculo.is_none());
+    }
+
+    #[test]
+    fn las_ordenes_salen_solo_al_buscarlas() {
+        let mut s = estado();
+        s.poner_propias();
+        assert_eq!(escribe(&mut s, "").len(), 3);
+        assert_eq!(escribe(&mut s, "bloquear")[0], "Bloquear el equipo");
+        assert_eq!(escribe(&mut s, "dormir")[0], "Suspender el equipo");
+        assert_eq!(escribe(&mut s, "papelera")[0], "Vaciar la papelera");
+        assert_eq!(escribe(&mut s, "ti")[0], "Tiempo", "una aplicación va antes");
+
+        // Moverse a otra fila retira la pregunta.
+        escribe(&mut s, "equipo");
+        s.orden = Some((SUSPENDER, Fase::Pregunta(Instant::now(), String::new())));
+        s.mover(1, true);
+        assert!(s.orden.is_none());
+    }
+
+    #[test]
+    fn abre_una_terminal_en_la_carpeta() {
+        let mut s = estado();
+        let mut l = archivos::pruebas::lista(&["C:\\D\\tienda fotos", "C:\\D\\tienda.pdf", "C:\\P\\tienda-web"]);
+        l.todos[2].codigo = true;
+        s.archivos = Some(l);
+        assert_eq!(escribe(&mut s, "terminal tienda"), ["> tienda-web", "> tienda fotos"], "primero el código, y sin archivos");
+        assert_eq!(escribe(&mut s, "terminal")[0], "Terminal");
+        assert!(escribe(&mut s, "terminal nada").is_empty());
     }
 
     #[test]

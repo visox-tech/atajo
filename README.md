@@ -5,7 +5,7 @@
   </picture>
 </p>
 <h1 align="center">Atajo <a href="https://visox.tech">by Visox</a></h1>
-<p align="center">Win + Espacio, unas letras y Enter: abre tus aplicaciones, archivos y proyectos locales sin soltar el teclado.</p>
+<p align="center">Win + Espacio, unas letras y Enter: abre tus aplicaciones, archivos y proyectos, y da órdenes al equipo sin soltar el teclado.</p>
 <p align="center"><a href="#inicio">Inicio rápido</a> · <a href="#galeria">Capturas</a> · <a href="#datos">Permisos y datos</a> · <a href="#desarrollo">Desarrollo</a> · <a href="https://github.com/visox-tech/atajo/releases/latest">Descargar</a></p>
 
 ![Atajo abierto sobre el escritorio, con las aplicaciones más usadas y sus iconos](docs/images/portada.png)
@@ -14,7 +14,7 @@
 
 ## Inicio rápido
 
-Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.5.0-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
+Necesitas Windows 11 de 64 bits. Descarga `atajo-v0.6.0-windows-x64.zip` de [Versiones](https://github.com/visox-tech/atajo/releases/latest), descomprímelo y ejecuta en esa carpeta:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File instalar.ps1
@@ -45,6 +45,18 @@ Desde la tercera letra busca por nombre en Escritorio, Descargas, Documentos, Im
 ![Al escribir «15% de 1,250» aparece 187.5](docs/images/cuentas.png)
 
 `1500*12`, `15% de 1,250`, `118 - 18%`, `raiz(144)`, `5 km a millas`, `30 c a f`, `2 gb en mb`. `Enter` copia el resultado.
+
+### Abre una terminal donde la necesitas
+
+![Al escribir «terminal rec» aparecen las carpetas recetas-web y recetas-app](docs/images/terminal.png)
+
+Escribe `terminal` y parte del nombre de una carpeta. `Enter` abre ahí Windows Terminal o, si no lo tienes, PowerShell. Tus carpetas de código salen primero, aunque estén fuera de Documentos.
+
+### Da órdenes al equipo
+
+![Atajo pregunta antes de vaciar la papelera: 37 elementos, 1.3 GB](docs/images/ordenes.png)
+
+`bloquear`, `suspender` y `vaciar`. Suspender y vaciar la papelera piden un segundo `Enter`; `Esc` o seguir escribiendo cancelan.
 
 ### Tus proyectos, en la misma barra
 
@@ -80,7 +92,7 @@ El fondo se ve en vivo a través de la barra y se oscurece lo necesario para que
 |---|---|
 | `Win` + `Espacio`, o la que elijas | Abre y cierra |
 | `↑` `↓` `Tab` `AvPág` `RePág` | Elige |
-| `Enter` o clic | Abre lo elegido, enciende el proyecto o Docker, o copia el resultado |
+| `Enter` o clic | Abre lo elegido, enciende el proyecto o Docker, copia el resultado o da la orden |
 | `→` o clic derecho | Muestra el archivo en su carpeta, o las acciones del proyecto en Enchufe |
 | `Esc` o clic fuera | Cierra |
 | `teclas` + `Enter` | Cambia la combinación |
@@ -96,13 +108,15 @@ Las capturas son de la aplicación real con una lista corta de programas de Wind
 - **Cambio de idioma:** con Win + Espacio en Atajo, esas teclas no cambian la distribución del teclado. Si eliges otra combinación, vuelven a hacerlo.
 - **Pantalla:** lee lo que hay detrás de la barra solo mientras está abierta, para dibujar el cristal. No lo guarda.
 - **Datos:** en `%LOCALAPPDATA%\VisoxKit\Atajo` quedan la lista de aplicaciones, la de nombres y rutas de tus archivos, cuántas veces abres cada cosa y tu combinación de teclas. No usa internet.
-- **Archivos:** solo lee nombres, fechas y ubicación, nunca el contenido. No incluye los ocultos y, en carpetas de código, solo los documentos cercanos. Los de OneDrive no se descargan hasta que los abras.
+- **Archivos:** solo lee nombres, fechas y ubicación, nunca el contenido. No incluye los ocultos y, en carpetas de código, solo los documentos cercanos. En el resto de tu carpeta de usuario solo anota dónde hay proyectos de código. Los de OneDrive no se descargan hasta que los abras.
+- **Órdenes:** bloquear, suspender y vaciar la papelera usan las funciones de Windows, sin permisos de administrador. Vaciar borra lo de todos los discos y no se puede deshacer.
 - **Portapapeles:** solo escribe en él cuando copias un resultado.
 - **Enchufe:** se hablan con mensajes de Windows dentro de tu sesión. Atajo solo abre direcciones de `localhost` y solo puede pedirle encender un proyecto o Docker, o mostrar; nunca detener.
 - **Capturas:** la barra no sale en capturas, grabaciones ni pantalla compartida.
 
 ### Límites conocidos
 
+- En los portátiles con suspensión moderna (S0), Atajo suspende apagando la pantalla, que es como se entra en ese modo. Un programa que mantenga despierto el equipo puede retrasarlo.
 - La combinación lleva Ctrl, Alt o Win más Espacio, una letra, un número o de F1 a F11.
 - La lista de archivos se rehace como mucho cada dos horas. Lo nuevo directamente en Escritorio y Descargas aparece al momento; en otras carpetas puede tardar.
 - No busca dentro de los archivos ni en otros discos, y no convierte monedas.
@@ -145,10 +159,11 @@ powershell -ExecutionPolicy Bypass -File instalar.ps1
 | [`src/indice.rs`](src/indice.rs) | Lista de aplicaciones e iconos |
 | [`src/archivos.rs`](src/archivos.rs) | Lista de archivos y carpetas |
 | [`src/cuentas.rs`](src/cuentas.rs) | Cuentas y unidades |
+| [`src/ordenes.rs`](src/ordenes.rs) | Bloquear, suspender, papelera y terminal |
 | [`src/proyectos.rs`](src/proyectos.rs) | Proyectos que cuenta Enchufe |
 | [`src/kit.rs`](src/kit.rs) | Mensajes entre Atajo y Enchufe, igual en los dos |
 
-Los scripts de [`pruebas/`](pruebas) necesitan Python con `psutil` y `pillow`. `medir.py`, `vivo.py`, `abrir.py`, `archivos.py`, `tecla.py` y `proyectos.py` simulan teclas en tu escritorio y esperan a que no lo uses. Salvo `tecla.py`, suponen Win + Espacio. `capturas.py` rehace las imágenes de esta página. Para probar los proyectos, `capturas.py` y `proyectos.py` necesitan el repo de Enchufe compilado al lado.
+Los scripts de [`pruebas/`](pruebas) necesitan Python con `psutil` y `pillow`. `medir.py`, `vivo.py`, `abrir.py`, `archivos.py`, `ordenes.py`, `tecla.py` y `proyectos.py` simulan teclas en tu escritorio y esperan a que no lo uses; si lo tocas, se detienen. Salvo `tecla.py`, suponen Win + Espacio. `capturas.py` rehace las imágenes de esta página. Para probar los proyectos, `capturas.py` y `proyectos.py` necesitan el repo de Enchufe compilado al lado.
 
 Atajo es parte de **Visox Kit**, utilidades de escritorio pequeñas y abiertas. La otra es [Enchufe](https://github.com/visox-tech/enchufe), para ver tus proyectos y puertos locales.
 

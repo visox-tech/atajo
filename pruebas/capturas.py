@@ -40,7 +40,7 @@ def enchufe(datos):
     exe = ENCH / "target/release/enchufe.exe"
     if not exe.exists(): print("sin Enchufe al lado: no se prueban los proyectos"); return None, None
     m = importlib.util.spec_from_file_location("docker_ejemplo", ENCH / "pruebas/capturas.py"); d = importlib.util.module_from_spec(m); m.loader.exec_module(d)
-    threading.Thread(target=d.servir, daemon=True).start(); (datos / "VisoxKit/Enchufe").mkdir(parents=True)
+    (datos / "VisoxKit/Enchufe").mkdir(parents=True)
     (datos / "VisoxKit/Enchufe/rutas.tsv").write_text("Tienda/API/4000\tdocs/\n", "utf8")
     return subprocess.Popen([str(exe), "--demo", "--inicio"], env=os.environ | {"LOCALAPPDATA": str(datos)}), d
 
@@ -71,7 +71,10 @@ def correr():
         espera(.8); foto("portada.png"); escribe("clcu"); foto("buscar.png"); escribe("\b" * 4)
         if e:
             di = lambda que, bien: print("BIEN " if bien else "FALLA", que); visible = lambda: bool(u.IsWindowVisible(c.c_void_p(u.FindWindowW("VisoxKit.Enchufe.Demo", None))))
-            escribe("tienda"); foto("proyectos.png"); escribe("\b" * 6)
+            escribe("reloj"); foto("p0-reloj.png", privado); escribe("\b" * 5)
+            escribe("tienda"); foto("docker.png"); tecla(0x0D); foto("p0-encendiendo.png", privado)  # Docker empieza apagado
+            threading.Thread(target=docker.servir, daemon=True).start(); espera(2.5); di("al encender Docker, Enchufe sigue cerrado", not visible())
+            foto("proyectos.png"); escribe("\b" * 6)
             escribe("tie docs"); foto("p1-ruta.png", privado); escribe("\b" * 8)
             escribe("reservas"); foto("p2-apagado.png", privado); tecla(0x0D); espera(.2); tecla(0x0D); foto("p3-encendiendo.png", privado)
             espera(2.5); foto("p4-encendido.png", privado); di(f"encender una sola vez: {docker.PEDIDOS}", docker.PEDIDOS == ["/containers/reservas/start"])

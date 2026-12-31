@@ -21,10 +21,34 @@ pub struct Proyecto {
     clave: String,
 }
 
-/// Lee la lista y si Docker responde. `None` si es de una versión que no conocemos.
-pub fn leer(t: &str) -> Option<(Vec<Proyecto>, bool)> {
+/// Cómo está Docker, según Enchufe.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Motor {
+    #[default]
+    Encendido,
+    /// Apagado, y Enchufe no puede encenderlo.
+    Apagado,
+    Encendible,
+    Encendiendo,
+}
+
+/// Fila para encender Docker, con la misma forma que un proyecto apagado. `nota` dice por qué no se pudo.
+pub fn docker(motor: Motor, nota: &str) -> Proyecto {
+    let encendiendo = motor == Motor::Encendiendo;
+    Proyecto {
+        proyecto: "Docker".into(),
+        servicio: if encendiendo { "puede tardar un minuto" } else { "para ver tus proyectos" }.into(),
+        avance: if encendiendo { "encendiendo…" } else { "" }.into(),
+        nota: nota.into(),
+        ..Default::default()
+    }
+}
+
+/// Lee la lista, cómo está Docker y por qué no se pudo encender. `None` si es de una versión que no conocemos.
+pub fn leer(t: &str) -> Option<(Vec<Proyecto>, Motor, String)> {
     let mut lineas = t.lines();
-    let (version, docker) = lineas.next()?.split_once('\t')?;
+    let mut c = lineas.next()?.split('\t');
+    let (version, motor, nota) = (c.next()?, c.next()?, c.next().unwrap_or_default());
     if version != kit::VERSION {
         return None;
     }
@@ -55,7 +79,13 @@ pub fn leer(t: &str) -> Option<(Vec<Proyecto>, bool)> {
             })
         })
         .collect();
-    Some((v, docker == "1"))
+    let motor = match motor {
+        "1" => Motor::Encendido,
+        "2" => Motor::Encendible,
+        "3" => Motor::Encendiendo,
+        _ => Motor::Apagado,
+    };
+    Some((v, motor, nota.into()))
 }
 
 impl Proyecto {
@@ -104,8 +134,8 @@ pub mod pruebas {
 
     #[test]
     fn lee_lo_que_manda_enchufe() {
-        let (v, docker) = leer(MUESTRA).unwrap();
-        assert!(docker);
+        let (v, motor, _) = leer(MUESTRA).unwrap();
+        assert_eq!(motor, Motor::Encendido);
         assert_eq!(v.len(), 5);
         assert_eq!(v[2].enlace().as_deref(), Some("http://localhost:4000/admin/"));
         assert!(v[1].mal && v[3].enlace().is_none());
@@ -117,7 +147,18 @@ pub mod pruebas {
         assert!(leer("").is_none());
         assert!(leer("2\t1\nx").is_none());
         assert_eq!(leer("1\t0\n\nuna línea rara\na\tb\n\t\t\t\t\t\t\t\t\t\n").unwrap().0.len(), 0);
-        assert!(!leer("1\t0").unwrap().1);
+        assert_eq!(leer("1\t9").unwrap().1, Motor::Apagado);
+    }
+
+    /// Los mismos textos están en las pruebas de Enchufe.
+    #[test]
+    fn sabe_como_esta_docker() {
+        let l = |t| leer(t).map(|x| (x.1, x.2)).unwrap();
+        assert_eq!(l("1\t0\n"), (Motor::Apagado, "".into()), "también Enchufe 0.2");
+        assert_eq!(l("1\t2\t\n"), (Motor::Encendible, "".into()));
+        assert_eq!(l("1\t2\tNo pudo\n"), (Motor::Encendible, "No pudo".into()));
+        assert_eq!(l("1\t3\n"), (Motor::Encendiendo, "".into()));
+        assert_eq!(l("1\t1\n"), (Motor::Encendido, "".into()));
     }
 
     #[test]

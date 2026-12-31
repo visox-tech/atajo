@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use cristal::{Caja, Imagen};
 use indice::{App, Uso};
-use proyectos::Proyecto;
+use proyectos::{Motor, Proyecto};
 
 // Medidas a 96 ppp.
 const ANCHO: f32 = 440.0;
@@ -235,6 +235,8 @@ impl Drop for Vista {
 enum Visto {
     App(usize),
     Proyecto(usize),
+    /// Docker está apagado y Enchufe puede encenderlo.
+    Docker,
 }
 
 #[derive(Default)]
@@ -243,7 +245,10 @@ struct Estado {
     /// Los últimos que contó Enchufe. Quedan de una apertura a otra para no esperar.
     proyectos: Vec<Proyecto>,
     enchufe: bool,
-    docker: bool,
+    motor: Motor,
+    /// Por qué no se pudo encender Docker.
+    nota: String,
+    tecleado: Option<Instant>,
     uso: Uso,
     texto: String,
     vistos: Vec<Visto>,
@@ -264,6 +269,7 @@ impl Estado {
     fn filtrar(&mut self) {
         let b = buscar::normalizar(&self.texto);
         let vacio = b.trim().is_empty();
+        let mut claro = false; // algo coincide de verdad, no solo por letras sueltas
         let mut v: Vec<(i32, (u32, u64), usize, Visto)> = self
             .apps
             .iter()
@@ -272,6 +278,7 @@ impl Estado {
             .filter_map(|(i, a)| {
                 let uso = self.uso.veces(&a.id);
                 let p = buscar::puntos(&a.clave, &b)?;
+                claro |= p >= 300;
                 let extra = if vacio { 0 } else { (uso.0.min(20) * 3) as i32 - if a.relleno { 450 } else { 0 } };
                 Some((p + extra, uso, self.proyectos.len() + i, Visto::App(i)))
             })
@@ -279,8 +286,17 @@ impl Estado {
         // Los proyectos solo salen al escribir.
         v.extend(self.proyectos.iter().enumerate().filter_map(|(i, p)| {
             let uso = self.uso.veces(&p.uso());
-            Some((p.puntos(&b)? + (uso.0.min(20) * 3) as i32, uso, i, Visto::Proyecto(i)))
+            let puntos = p.puntos(&b)?;
+            claro = true;
+            Some((puntos + (uso.0.min(20) * 3) as i32, uso, i, Visto::Proyecto(i)))
         }));
+        // Docker sale si lo buscas o, al final, si nada coincide: puede ser un proyecto que solo él conoce.
+        if !vacio && matches!(self.motor, Motor::Encendible | Motor::Encendiendo) {
+            let p = buscar::puntos("encender docker", &b).filter(|p| *p >= 300);
+            if let Some(p) = p.or((!claro && b.trim().chars().count() > 2).then_some(-1000)) {
+                v.push((p, (0, 0), 0, Visto::Docker));
+            }
+        }
         // Las dos listas ya vienen ordenadas: su orden solo decide el empate.
         v.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
         self.vistos = v.into_iter().map(|x| x.3).collect();
@@ -295,7 +311,7 @@ impl Estado {
         self.filtrar();
         let igual = |f: &dyn Fn(&Proyecto) -> bool| self.vistos.iter().position(|v| matches!(v, Visto::Proyecto(j) if f(&self.proyectos[*j])));
         let lugar = match antes {
-            Some(Visto::App(i)) => self.vistos.iter().position(|v| *v == Visto::App(i)),
+            Some(v @ (Visto::App(_) | Visto::Docker)) => self.vistos.iter().position(|x| *x == v),
             // Al encender un proyecto su fila se convierte en las de sus servicios.
             Some(Visto::Proyecto(i)) => igual(&|p| p.fila() == viejos[i].fila()).or_else(|| igual(&|p| p.proyecto == viejos[i].proyecto)),
             None => None,
@@ -309,7 +325,7 @@ impl Estado {
     fn proyecto(&self) -> Option<&Proyecto> {
         match self.vistos.get(self.sel)? {
             Visto::Proyecto(i) => self.proyectos.get(*i),
-            Visto::App(_) => None,
+            _ => None,
         }
     }
 
@@ -373,7 +389,7 @@ impl Estado {
         if self.vistos.is_empty() {
             let t = match self.apps.len() {
                 0 | 1 => "Leyendo tus aplicaciones…",
-                _ if self.enchufe && !self.docker => "Sin resultados. Docker está apagado",
+                _ if self.enchufe && self.motor != Motor::Encendido => "Sin resultados. Docker está apagado",
                 _ => "Sin resultados",
             };
             escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], t, (xt, y_fila(0) + 3.0 * e, panel.w - 80.0 * e, FILA * e), SUAVE, DT_LEFT);
@@ -391,6 +407,11 @@ impl Estado {
                 Visto::App(i) => i,
                 Visto::Proyecto(i) => {
                     fila_proyecto(v, &self.proyectos[i], n == self.sel, x0, y, panel.x + panel.w - 20.0 * e);
+                    continue;
+                }
+                Visto::Docker => {
+                    let p = proyectos::docker(self.motor, &self.nota);
+                    fila_proyecto(v, &p, n == self.sel, x0, y, panel.x + panel.w - 20.0 * e);
                     continue;
                 }
             };
@@ -442,7 +463,7 @@ unsafe fn fila_proyecto(v: &mut Vista, p: &Proyecto, elegida: bool, x0: f32, y: 
     };
     let fin = derecha - 8.0 * e;
     let ancho = escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[2], &estado, caja(fin - 120.0 * e, fin), c, DT_RIGHT);
-    if elegida {
+    if elegida && !p.id.is_empty() {
         flecha(v.lienzo.px(), w, derecha + 3.0 * e, y + FILA * e / 2.0, e);
     }
     let tope = fin - ancho - 12.0 * e;
@@ -601,6 +622,7 @@ unsafe fn mostrar(h: HWND, t0: i64) {
         if !hay_enchufe {
             s.enchufe = false; // se sabe que entiende estos mensajes cuando contesta
             s.proyectos.clear();
+            s.motor = Motor::Encendido; // sin Enchufe no hay a quién pedírselo
         }
         s.filtrar();
         s.indexado.is_none_or(|t| t.elapsed() > REINDEXAR_CADA)
@@ -683,6 +705,16 @@ unsafe fn elegir_proyecto(h: HWND, p: &Proyecto) {
     }
 }
 
+/// Pide a Enchufe que encienda Docker. La barra queda abierta: los proyectos salen aquí mismo.
+unsafe fn encender_docker(h: HWND) {
+    // Quien escribe un nombre y pulsa Enter de corrido no llegó a leer que la única fila era Docker.
+    let leida = ESTADO.with_borrow(|s| s.motor == Motor::Encendible && s.tecleado.is_none_or(|t| t.elapsed() > Duration::from_millis(400)));
+    let e = enchufe();
+    if leida && (e.is_null() || !kit::enviar(e, h, kit::ENCENDER_DOCKER, "")) {
+        pedir_proyectos(h);
+    }
+}
+
 unsafe fn ocultar(h: HWND, devolver_foco: bool) {
     if IsWindowVisible(h) == 0 {
         return;
@@ -730,6 +762,9 @@ fn reindexar(h: HWND, espera: Duration) {
 }
 
 unsafe fn abrir_elegida(h: HWND) {
+    if ESTADO.with_borrow(|s| s.vistos.get(s.sel) == Some(&Visto::Docker)) {
+        return encender_docker(h);
+    }
     if let Some(p) = ESTADO.with_borrow(|s| s.proyecto().cloned()) {
         return elegir_proyecto(h, &p);
     }
@@ -837,9 +872,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         }
         WM_COPYDATA => {
             let Some((kit::LISTA, t)) = kit::recibir(l).filter(|_| w as HWND == enchufe()) else { return 0 };
-            let Some((nuevos, docker)) = proyectos::leer(&t) else { return 0 };
+            let Some((nuevos, motor, nota)) = proyectos::leer(&t) else { return 0 };
             ESTADO.with_borrow_mut(|s| {
-                (s.enchufe, s.docker) = (true, docker);
+                (s.enchufe, s.motor, s.nota) = (true, motor, nota);
                 s.recibir(nuevos);
             });
             redibujar(h);
@@ -893,6 +928,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     Some(c) if !c.is_control() && s.texto.chars().count() < 80 => s.texto.push(c),
                     _ => return false,
                 }
+                s.tecleado = Some(Instant::now());
                 s.filtrar();
                 true
             });
@@ -1036,7 +1072,7 @@ mod pruebas {
     use super::*;
 
     fn estado() -> Estado {
-        let mut s = Estado { docker: true, enchufe: true, ..Default::default() };
+        let mut s = Estado { enchufe: true, ..Default::default() };
         s.apps = ["Reloj", "Terminal", "Tiempo"].map(|n| App::propia(n, n)).into();
         s.apps.iter_mut().for_each(|a| a.relleno = false);
         s.proyectos = proyectos::leer(proyectos::pruebas::MUESTRA).unwrap().0;
@@ -1049,6 +1085,7 @@ mod pruebas {
         let nombre = |v: &Visto| match v {
             Visto::App(i) => s.apps[*i].nombre.clone(),
             Visto::Proyecto(i) => format!("{} {}", s.proyectos[*i].proyecto, s.proyectos[*i].servicio),
+            Visto::Docker => "Docker".into(),
         };
         s.vistos.iter().map(nombre).collect()
     }
@@ -1060,6 +1097,31 @@ mod pruebas {
         assert_eq!(escribe(&mut s, "tienda")[0], "Tienda Web");
         assert_eq!(escribe(&mut s, "reloj"), ["Reloj"]);
         assert_eq!(escribe(&mut s, "ti")[0], "Tiempo", "a igual coincidencia, primero la aplicación");
+    }
+
+    #[test]
+    fn ofrece_encender_docker_solo_si_viene_al_caso() {
+        let mut s = estado();
+        let todos = std::mem::take(&mut s.proyectos);
+        assert!(escribe(&mut s, "tienda").is_empty(), "con Docker encendido no se ofrece");
+        s.motor = Motor::Encendible;
+        assert!(!escribe(&mut s, "").contains(&"Docker".into()));
+        assert_eq!(escribe(&mut s, "reloj"), ["Reloj"]);
+        assert_eq!(escribe(&mut s, "tienda"), ["Docker"]);
+        assert_eq!(escribe(&mut s, "rlj"), ["Reloj", "Docker"], "las letras sueltas van antes, pero no lo tapan");
+        assert!(escribe(&mut s, "zz").is_empty(), "todavía es poco texto");
+        s.apps.push(App::propia("Docker Desktop", "dd"));
+        assert_eq!(escribe(&mut s, "encender"), ["Docker"]);
+        assert_eq!(escribe(&mut s, "docker").len(), 2);
+
+        // Al encender, la fila sigue elegida; cuando llegan los proyectos, queda el que buscabas.
+        escribe(&mut s, "tienda");
+        s.motor = Motor::Encendiendo;
+        s.recibir(vec![]);
+        assert_eq!(s.vistos, [Visto::Docker]);
+        s.motor = Motor::Encendido;
+        s.recibir(todos);
+        assert_eq!(s.proyecto().unwrap().proyecto, "Tienda");
     }
 
     #[test]

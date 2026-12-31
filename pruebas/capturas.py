@@ -1,6 +1,7 @@
 """Hace las capturas del README con la app real y una lista corta de aplicaciones de Windows.
+Con el repo de Enchufe compilado al lado, prueba también los proyectos con un Docker de ejemplo.
 No envía teclas y no toca el Atajo que esté encendido. Necesita haber usado Atajo una vez: toma de ahí los iconos."""
-import ctypes as c, os, struct, subprocess, tempfile, time, tkinter as tk
+import ctypes as c, importlib.util, os, struct, subprocess, tempfile, threading, time, tkinter as tk
 from ctypes import wintypes as w
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageGrab, ImageTk
@@ -33,6 +34,16 @@ def fondo(an, al):
     for i in range(-al, an, 74): d.line((i, al, i + al, 0), fill=(255, 255, 255, 20), width=3)
     return im
 
+ENCH = RAIZ.parent / "enchufe"
+def enchufe(datos):
+    """Enciende el Enchufe real contra el Docker de ejemplo de sus propias pruebas."""
+    exe = ENCH / "target/release/enchufe.exe"
+    if not exe.exists(): print("sin Enchufe al lado: no se prueban los proyectos"); return None, None
+    m = importlib.util.spec_from_file_location("docker_ejemplo", ENCH / "pruebas/capturas.py"); d = importlib.util.module_from_spec(m); m.loader.exec_module(d)
+    threading.Thread(target=d.servir, daemon=True).start(); (datos / "VisoxKit/Enchufe").mkdir(parents=True)
+    (datos / "VisoxKit/Enchufe/rutas.tsv").write_text("Tienda/API/4000\tdocs/\n", "utf8")
+    return subprocess.Popen([str(exe), "--demo", "--inicio"], env=os.environ | {"LOCALAPPDATA": str(datos)}), d
+
 def correr():
     datos = Path(tempfile.mkdtemp()); mio = datos / "VisoxKit/Atajo"; mio.mkdir(parents=True)
     apps = recortar(Path(os.environ["LOCALAPPDATA"]) / "VisoxKit/Atajo/apps.bin", mio / "apps.bin"); print("aplicaciones:", ", ".join(apps))
@@ -45,19 +56,31 @@ def correr():
         f = time.time() + s
         while time.time() < f: t.update(); time.sleep(.01)
     pt = w.POINT(); u.GetCursorPos(c.byref(pt)); u.SetCursorPos(an - 5, 5); espera(.5)
+    e, docker = enchufe(datos); espera(1)
     p = subprocess.Popen([str(EXE), "--demo"], env=os.environ | {"LOCALAPPDATA": str(datos)})
     try:
         for _ in range(50):
             espera(.1); h = u.FindWindowW("VisoxKit.Atajo.Demo", None)
             if h and u.IsWindowVisible(c.c_void_p(h)): break
         env = lambda m, a: (u.SendMessageW(h, m, a, 0), espera(.05)); escribe = lambda s: [env(0x102, ord(x)) for x in s]
-        def foto(nombre):
+        tecla = lambda v: env(0x100, v); privado = RAIZ / "capturas"; privado.mkdir(exist_ok=True)
+        def foto(nombre, SAL=SAL):
             espera(.6); u.SendMessageW(h, 0x8003, 0, 0); b = (mio / "cuadro.bin").read_bytes(); a, alto, x, y, _, _ = struct.unpack_from("<6i", b)
             capa = Image.frombuffer("RGBa", (a, alto), b[24:], "raw", "BGRa", 0, 1).convert("RGBA"); m = 40
             f = ImageGrab.grab(bbox=(x - m, y - m, x + a + m, y + alto + m)).convert("RGBA"); f.alpha_composite(capa, (m, m)); f.convert("RGB").save(SAL / nombre, optimize=True)
         espera(.8); foto("portada.png"); escribe("clcu"); foto("buscar.png"); escribe("\b" * 4)
+        if e:
+            di = lambda que, bien: print("BIEN " if bien else "FALLA", que); visible = lambda: bool(u.IsWindowVisible(c.c_void_p(u.FindWindowW("VisoxKit.Enchufe.Demo", None))))
+            escribe("tienda"); foto("proyectos.png"); escribe("\b" * 6)
+            escribe("tie docs"); foto("p1-ruta.png", privado); escribe("\b" * 8)
+            escribe("reservas"); foto("p2-apagado.png", privado); tecla(0x0D); espera(.2); tecla(0x0D); foto("p3-encendiendo.png", privado)
+            espera(2.5); foto("p4-encendido.png", privado); di(f"encender una sola vez: {docker.PEDIDOS}", docker.PEDIDOS == ["/containers/reservas/start"])
+            di("Enchufe sigue cerrado", not visible()); tecla(0x27); espera(.8); di("la flecha abre Enchufe", visible())
+            q = u.FindWindowW("VisoxKit.Enchufe.Demo", None); u.SendMessageW(q, 0x8003, 0, 0); b = (datos / "VisoxKit/Enchufe/cuadro.bin").read_bytes(); a, alto = struct.unpack_from("<2i", b)
+            Image.frombuffer("RGBa", (a, alto), b[24:], "raw", "BGRa", 0, 1).convert("RGBA").save(privado / "p5-acciones.png")
+            escribe("\b" * 8); e.terminate(); e = None; espera(.5)
         et.configure(image=claro); espera(1.5); foto("fondo-claro.png")
     finally:
-        p.terminate(); t.destroy(); u.SetCursorPos(pt.x, pt.y)
+        p.terminate(); e and e.terminate(); t.destroy(); u.SetCursorPos(pt.x, pt.y)
 
 if __name__ == "__main__": correr()

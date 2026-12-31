@@ -20,7 +20,7 @@ if ($Quitar) {
 New-Item $dir -ItemType Directory -Force | Out-Null
 Copy-Item $nuevo $exe -Force
 $l = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
-$l.TargetPath = $exe; $l.WorkingDirectory = $env:USERPROFILE; $l.IconLocation = "$exe,0"; $l.Description = 'Abre aplicaciones y proyectos con Win + Espacio'
+$l.TargetPath = $exe; $l.WorkingDirectory = $env:USERPROFILE; $l.IconLocation = "$exe,0"; $l.Description = 'Abre aplicaciones, archivos y proyectos con Win + Espacio'
 $l.Save()
 Set-ItemProperty $run $nombre "`"$exe`" --inicio"
 Start-Process $exe '--inicio' -WorkingDirectory $env:USERPROFILE

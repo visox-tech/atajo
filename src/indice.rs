@@ -42,7 +42,7 @@ pub fn carpeta() -> PathBuf {
     base.join("VisoxKit").join("Atajo")
 }
 
-fn segundos() -> u64 {
+pub fn segundos() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -54,13 +54,13 @@ fn archivo() -> PathBuf {
     carpeta().join("apps.bin")
 }
 
-fn numero(f: &mut impl Read) -> io::Result<usize> {
+pub fn numero(f: &mut impl Read) -> io::Result<usize> {
     let mut b = [0; 4];
     f.read_exact(&mut b)?;
     Ok(u32::from_le_bytes(b) as usize)
 }
 
-fn texto(f: &mut impl Read) -> io::Result<String> {
+pub fn texto(f: &mut impl Read) -> io::Result<String> {
     let n = numero(f)?;
     if n > 8192 {
         return Err(io::ErrorKind::InvalidData.into());
@@ -140,6 +140,18 @@ unsafe fn pixeles(b: HBITMAP) -> Option<Vec<u32>> {
     Some(cristal::escalar(&px, w, LADO))
 }
 
+/// Icono de una aplicación o de un archivo, sin vista previa del contenido.
+pub unsafe fn imagen(item: &IShellItem) -> Option<Vec<u32>> {
+    let lado = LADO as i32;
+    let f = item.cast::<IShellItemImageFactory>().ok()?;
+    // El shell puede pedir otro intento mientras prepara el icono.
+    let pedir = || f.GetImage(SIZE { cx: lado, cy: lado }, SIIGBF_ICONONLY);
+    let b = pedir().or_else(|e| if e.code() == HRESULT(0x8000000Au32 as i32) { pedir() } else { Err(e) }).ok()?;
+    let px = pixeles(b);
+    let _ = DeleteObject(b.into());
+    px
+}
+
 /// Iconos ya guardados y su fecha.
 fn guardados() -> (HashMap<(String, String), Vec<u32>>, u64) {
     let fecha = fs::read(archivo()).ok().and_then(|b| Some(u64::from_le_bytes(b.get(8..16)?.try_into().ok()?)));
@@ -185,21 +197,7 @@ pub fn indexar(solo_nombres: bool) -> Result<usize, Box<dyn std::error::Error>> 
                 apps.push((nombre, id, vec![0; LADO * LADO]));
                 continue;
             }
-            let lado = LADO as i32;
-            let px = item
-                .cast::<IShellItemImageFactory>()
-                .and_then(|f| {
-                    // El shell puede pedir otro intento mientras prepara el icono.
-                    let pedir = || f.GetImage(SIZE { cx: lado, cy: lado }, SIIGBF_ICONONLY);
-                    pedir().or_else(|e| if e.code() == HRESULT(0x8000000Au32 as i32) { pedir() } else { Err(e) })
-                })
-                .ok()
-                .and_then(|b| {
-                    let px = pixeles(b);
-                    let _ = DeleteObject(b.into());
-                    px
-                });
-            apps.push((nombre, id, px.unwrap_or_else(|| vec![0; LADO * LADO])));
+            apps.push((nombre, id, imagen(&item).unwrap_or_else(|| vec![0; LADO * LADO])));
         }
     }
     if apps.is_empty() {

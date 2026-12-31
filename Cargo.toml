@@ -1,6 +1,6 @@
 [package]
 name = "atajo"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Lanzador de aplicaciones de Visox Kit"
 license = "MIT"
@@ -23,6 +23,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Com",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
   "Win32_System_Performance",
   "Win32_System_Registry",
   "Win32_UI_HiDpi",

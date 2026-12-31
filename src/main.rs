@@ -1,8 +1,10 @@
-//! Atajo: Win + Espacio, unas letras y Enter para abrir una aplicación o un proyecto local.
+//! Atajo: Win + Espacio, unas letras y Enter para abrir una aplicación, un archivo o un proyecto local, o hacer una cuenta.
 #![windows_subsystem = "windows"]
 
+mod archivos;
 mod buscar;
 mod cristal;
+mod cuentas;
 mod indice;
 mod kit;
 mod proyectos;
@@ -12,6 +14,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -21,14 +24,18 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Performance::*;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use archivos::{Archivo, Lista};
 use cristal::{Caja, Imagen};
+use cuentas::Calculo;
 use indice::{App, Uso};
 use proyectos::{Motor, Proyecto};
 
@@ -56,6 +63,9 @@ const WM_INDICE: u32 = WM_APP + 1;
 const WM_FONDO: u32 = WM_APP + 2;
 const WM_VOLCAR: u32 = WM_APP + 3; // solo con --medir
 const WM_MOSTRAR: u32 = WM_APP + 4;
+const WM_ARCHIVOS: u32 = WM_APP + 5;
+/// Archivos que se muestran como mucho: con más, conviene escribir otra letra.
+const ARCHIVOS: usize = 30;
 /// Pausa entre fotos del fondo: con movimiento y cuando lleva un segundo quieto.
 const CUADRO: [Duration; 2] = [Duration::from_millis(33), Duration::from_millis(66)];
 const SALIR: &str = "atajo:salir";
@@ -72,6 +82,8 @@ static MEDIR: AtomicBool = AtomicBool::new(false);
 /// Con --demo: datos de ejemplo, al doble de tamaño y sin teclas globales. Para capturas y pruebas.
 static DEMO: AtomicBool = AtomicBool::new(false);
 static INDEXANDO: AtomicBool = AtomicBool::new(false);
+static LEYENDO: AtomicBool = AtomicBool::new(false);
+static LEIDOS: Mutex<Option<Lista>> = Mutex::new(None);
 /// Cambia al abrir y al cerrar: el hilo que sigue el fondo termina cuando ya no es el suyo.
 static APERTURA: AtomicUsize = AtomicUsize::new(0);
 static FILAS_VISTAS: AtomicUsize = AtomicUsize::new(FILAS);
@@ -219,6 +231,8 @@ struct Vista {
     /// Campo, filas, puertos y letra del mosaico.
     fuentes: [HFONT; 4],
     iconos: HashMap<usize, Option<Vec<u32>>>,
+    /// Los de cada tipo de archivo.
+    tipos: HashMap<usize, Vec<u32>>,
     raton: (i32, i32),
 }
 
@@ -235,6 +249,8 @@ impl Drop for Vista {
 enum Visto {
     App(usize),
     Proyecto(usize),
+    Archivo(usize),
+    Calculo,
     /// Docker está apagado y Enchufe puede encenderlo.
     Docker,
 }
@@ -249,6 +265,9 @@ struct Estado {
     /// Por qué no se pudo encender Docker.
     nota: String,
     tecleado: Option<Instant>,
+    calculo: Option<Calculo>,
+    /// Solo mientras la barra está abierta y ya se escribió algo.
+    archivos: Option<Lista>,
     uso: Uso,
     texto: String,
     vistos: Vec<Visto>,
@@ -269,7 +288,8 @@ impl Estado {
     fn filtrar(&mut self) {
         let b = buscar::normalizar(&self.texto);
         let vacio = b.trim().is_empty();
-        let mut claro = false; // algo coincide de verdad, no solo por letras sueltas
+        self.calculo = cuentas::calcular(&self.texto);
+        let mut claro = self.calculo.is_some(); // algo coincide de verdad, no solo por letras sueltas
         let mut v: Vec<(i32, (u32, u64), usize, Visto)> = self
             .apps
             .iter()
@@ -291,15 +311,40 @@ impl Estado {
             Some((puntos + (uso.0.min(20) * 3) as i32, uso, i, Visto::Proyecto(i)))
         }));
         // Docker sale si lo buscas o, al final, si nada coincide: puede ser un proyecto que solo él conoce.
+        let mut al_final = false;
         if !vacio && matches!(self.motor, Motor::Encendible | Motor::Encendiendo) {
             let p = buscar::puntos("encender docker", &b).filter(|p| *p >= 300);
-            if let Some(p) = p.or((!claro && b.trim().chars().count() > 2).then_some(-1000)) {
+            if let Some(p) = p {
                 v.push((p, (0, 0), 0, Visto::Docker));
+            } else {
+                al_final = !claro && b.trim().chars().count() > 2;
             }
+        }
+        if let (Some(l), true) = (&self.archivos, b.trim().chars().count() > 2) {
+            let b = b.trim();
+            let mut f: Vec<_> = l
+                .todos
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    let p = a.puntos(b)?;
+                    let uso = self.uso.veces(&a.uso());
+                    Some((p + (uso.0.min(20) * 3) as i32, uso, usize::MAX / 2 + i, Visto::Archivo(i)))
+                })
+                .collect();
+            f.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
+            v.extend(f.into_iter().take(ARCHIVOS));
+        }
+        if self.calculo.is_some() {
+            v.push((i32::MAX, (0, 0), 0, Visto::Calculo));
         }
         // Las dos listas ya vienen ordenadas: su orden solo decide el empate.
         v.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
         self.vistos = v.into_iter().map(|x| x.3).collect();
+        if al_final {
+            // A la vista aunque haya muchos archivos: el proyecto puede llamarse como una carpeta.
+            self.vistos.insert(self.vistos.len().min(FILAS - 1), Visto::Docker);
+        }
         self.sel = 0;
         self.desde = 0;
     }
@@ -311,9 +356,9 @@ impl Estado {
         self.filtrar();
         let igual = |f: &dyn Fn(&Proyecto) -> bool| self.vistos.iter().position(|v| matches!(v, Visto::Proyecto(j) if f(&self.proyectos[*j])));
         let lugar = match antes {
-            Some(v @ (Visto::App(_) | Visto::Docker)) => self.vistos.iter().position(|x| *x == v),
             // Al encender un proyecto su fila se convierte en las de sus servicios.
             Some(Visto::Proyecto(i)) => igual(&|p| p.fila() == viejos[i].fila()).or_else(|| igual(&|p| p.proyecto == viejos[i].proyecto)),
+            Some(v) => self.vistos.iter().position(|x| *x == v),
             None => None,
         };
         if let Some(i) = lugar {
@@ -326,6 +371,23 @@ impl Estado {
         match self.vistos.get(self.sel)? {
             Visto::Proyecto(i) => self.proyectos.get(*i),
             _ => None,
+        }
+    }
+
+    fn archivo(&self) -> Option<&Archivo> {
+        match self.vistos.get(self.sel)? {
+            Visto::Archivo(i) => self.archivos.as_ref()?.todos.get(*i),
+            _ => None,
+        }
+    }
+
+    /// Llegó la lista de archivos, justo después de la primera letra. Si ya bajaste a otra fila, se queda.
+    fn sumar_archivos(&mut self, l: Lista) {
+        let antes = self.vistos.get(self.sel).copied().filter(|_| self.sel > 0);
+        self.archivos = Some(l);
+        self.filtrar();
+        if let Some(i) = antes.and_then(|a| self.vistos.iter().position(|x| *x == a)) {
+            self.mover(i as isize, false);
         }
     }
 
@@ -376,8 +438,8 @@ impl Estado {
         let caja = (xt, panel.y, panel.x + panel.w - 20.0 * e - xt, CAMPO * e);
         let (t, c) = match (self.texto.is_empty(), self.enchufe) {
             (false, _) => (self.texto.as_str(), TEXTO),
-            (_, true) => ("Buscar aplicaciones y proyectos", SUAVE),
-            _ => ("Buscar aplicaciones", SUAVE),
+            (_, true) => ("Buscar aplicaciones, archivos y proyectos", SUAVE),
+            _ => ("Buscar aplicaciones y archivos", SUAVE),
         };
         let ancho = escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[0], t, caja, c, DT_LEFT);
         let xc = if self.texto.is_empty() { xt - 3.0 * e } else { xt + ancho + 1.5 * e };
@@ -407,6 +469,22 @@ impl Estado {
                 Visto::App(i) => i,
                 Visto::Proyecto(i) => {
                     fila_proyecto(v, &self.proyectos[i], n == self.sel, x0, y, panel.x + panel.w - 20.0 * e);
+                    continue;
+                }
+                Visto::Archivo(i) => {
+                    let Some(l) = &self.archivos else { continue };
+                    let a = &l.todos[i];
+                    let lado = (ICONO * e).round() as usize;
+                    let tipo = l.icono(a).map(|(t, px)| {
+                        v.tipos.entry(t).or_insert_with(|| cristal::escalar(px, indice::LADO, lado));
+                        t
+                    });
+                    fila_dato(v, tipo, [a.nombre(), &a.lugar(), ""], n == self.sel, x0, y, panel.x + panel.w - 20.0 * e);
+                    continue;
+                }
+                Visto::Calculo => {
+                    let t = self.calculo.as_ref().map_or("", |c| &c.texto);
+                    fila_dato(v, None, [t, "", "Enter copia"], false, x0, y, panel.x + panel.w - 20.0 * e);
                     continue;
                 }
                 Visto::Docker => {
@@ -475,6 +553,33 @@ unsafe fn fila_proyecto(v: &mut Vista, p: &Proyecto, elegida: bool, x0: f32, y: 
         _ => (p.servicio.clone(), SUAVE),
     };
     escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], &detalle, caja(xt + a + 8.0 * e, tope), c, DT_LEFT);
+}
+
+/// Fila de un archivo, con el icono de su tipo, o de un resultado, con un «=». Textos: nombre, detalle y nota.
+unsafe fn fila_dato(v: &mut Vista, tipo: Option<usize>, [nombre, detalle, nota]: [&str; 3], con_flecha: bool, x0: f32, y: f32, derecha: f32) {
+    let (e, w) = (v.esc, v.lienzo.w);
+    let xt = x0 + 32.0 * e;
+    let caja = |x: f32, hasta: f32| (x, y, hasta - x, FILA * e);
+    let lado = (ICONO * e).round();
+    let (ix, iy) = (x0.round(), (y + (FILA * e - lado) / 2.0).round());
+    if let Some(px) = tipo.and_then(|t| v.tipos.get(&t)) {
+        cristal::pegar(v.lienzo.px(), w, px, lado as usize, ix as usize, iy as usize);
+    } else {
+        cristal::relleno(v.lienzo.px(), w, Caja { x: ix, y: iy, w: lado, h: lado, r: 7.0 * e }, MOSAICOS[0], 0.95);
+        escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[3], "=", (ix, iy, lado, lado), 0xFFFFFF, DT_CENTER);
+    }
+    let fin = derecha - 8.0 * e;
+    let ancho = if nota.is_empty() { 0.0 } else { escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[2], nota, caja(fin - 120.0 * e, fin), SUAVE, DT_RIGHT) };
+    if con_flecha {
+        flecha(v.lienzo.px(), w, derecha + 3.0 * e, y + FILA * e / 2.0, e);
+    }
+    let tope = fin - ancho - 12.0 * e;
+    // Un nombre largo deja siempre sitio para saber en qué carpeta está.
+    let hasta = if detalle.is_empty() { tope } else { tope - 90.0 * e };
+    let a = escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[1], nombre, caja(xt, hasta), TEXTO, DT_LEFT);
+    if !detalle.is_empty() {
+        escribir(&mut v.lienzo, &mut v.trazo, v.fuentes[2], detalle, caja(xt + a + 8.0 * e, tope), SUAVE, DT_LEFT);
+    }
 }
 
 /// Punta de flecha hacia la derecha: hay más acciones.
@@ -588,6 +693,7 @@ unsafe fn preparar() -> Option<Vista> {
         trazo: Lienzo::nuevo(w, (CAMPO * e) as usize + 1)?,
         fuentes: [fuente(16.5, FW_NORMAL), fuente(14.0, FW_NORMAL), fuente(13.0, FW_NORMAL), fuente(12.5, FW_SEMIBOLD)],
         iconos: HashMap::new(),
+        tipos: HashMap::new(),
         raton: (p.x, p.y),
     })
 }
@@ -674,8 +780,54 @@ fn pedir_proyectos(h: HWND) {
     });
 }
 
-/// Abre el panel de Enchufe en las acciones del proyecto elegido.
+/// Lee la lista de archivos sin detener la escritura.
+fn leer_archivos(h: HWND) {
+    if LEYENDO.swap(true, Relaxed) {
+        return;
+    }
+    let h = h as isize;
+    std::thread::spawn(move || {
+        let l = archivos::leer().unwrap_or_default();
+        if let Ok(mut d) = LEIDOS.lock() {
+            *d = Some(l);
+        }
+        LEYENDO.store(false, Relaxed);
+        unsafe { PostMessageW(h as HWND, WM_ARCHIVOS, 0, 0) };
+    });
+}
+
+/// Muestra el archivo elegido en su carpeta.
+unsafe fn ver_en_carpeta(h: HWND, ruta: &str) {
+    AllowSetForegroundWindow(ASFW_ANY);
+    let explorador = std::env::var_os("WINDIR").map(|w| Path::new(&w).join("explorer.exe")).unwrap_or_else(|| "explorer.exe".into());
+    let _ = Command::new(explorador).raw_arg(format!("/select,\"{ruta}\"")).spawn(); // un nombre no puede llevar comillas
+    ocultar(h, false);
+}
+
+unsafe fn copiar(h: HWND, t: &str) {
+    const TEXTO_UNICODE: u32 = 13;
+    let t = wide(t);
+    if OpenClipboard(h) == 0 {
+        return;
+    }
+    EmptyClipboard();
+    let m = GlobalAlloc(GMEM_MOVEABLE, t.len() * 2);
+    let p = if m.is_null() { null_mut() } else { GlobalLock(m) as *mut u16 };
+    if !p.is_null() {
+        std::ptr::copy_nonoverlapping(t.as_ptr(), p, t.len());
+        GlobalUnlock(m);
+        if SetClipboardData(TEXTO_UNICODE, m as _).is_null() {
+            GlobalFree(m);
+        }
+    }
+    CloseClipboard();
+}
+
+/// Abre el panel de Enchufe en las acciones del proyecto elegido, o la carpeta del archivo.
 unsafe fn ver_acciones(h: HWND) {
+    if let Some(ruta) = ESTADO.with_borrow(|s| s.archivo().map(|a| a.ruta.clone())) {
+        return ver_en_carpeta(h, &ruta);
+    }
     let Some(p) = ESTADO.with_borrow(|s| s.proyecto().cloned()) else { return };
     let e = enchufe();
     let mut pid = 0;
@@ -728,13 +880,20 @@ unsafe fn ocultar(h: HWND, devolver_foco: bool) {
     ESTADO.with(|s| {
         if let Ok(mut s) = s.try_borrow_mut() {
             s.vista = None;
+            s.archivos = None;
+            s.vistos.clear();
         }
     });
 }
 
 fn hijo(args: &[&str]) -> std::io::Result<std::process::Child> {
     let mut c = Command::new(std::env::current_exe()?);
-    c.args(args).creation_flags(0x4000 * (args[0] == "--indexar") as u32); // prioridad baja al indexar
+    // Prioridad baja al leer las aplicaciones y mínima al recorrer los archivos.
+    c.args(args).creation_flags(match args[0] {
+        "--indexar" => 0x4000,
+        "--archivos" => 0x40,
+        _ => 0,
+    });
     if let Some(casa) = std::env::var_os("USERPROFILE") {
         c.current_dir(casa);
     }
@@ -757,6 +916,7 @@ fn reindexar(h: HWND, espera: Duration) {
             correr(&["--indexar", "nombres"]);
         }
         correr(&["--indexar"]);
+        let _ = hijo(&["--archivos"]).and_then(|mut c| c.wait());
         INDEXANDO.store(false, Relaxed);
     });
 }
@@ -767,6 +927,26 @@ unsafe fn abrir_elegida(h: HWND) {
     }
     if let Some(p) = ESTADO.with_borrow(|s| s.proyecto().cloned()) {
         return elegir_proyecto(h, &p);
+    }
+    if let Some(c) = ESTADO.with_borrow(|s| s.calculo.clone().filter(|_| s.vistos.get(s.sel) == Some(&Visto::Calculo))) {
+        copiar(h, &c.copia);
+        return ocultar(h, true);
+    }
+    if let Some((ruta, uso)) = ESTADO.with_borrow(|s| s.archivo().map(|a| (a.ruta.clone(), a.uso()))) {
+        if !Path::new(&ruta).exists() {
+            // Se movió o se borró desde la última lista.
+            ESTADO.with_borrow_mut(|s| {
+                if let Some(l) = &mut s.archivos {
+                    l.todos.retain(|a| a.ruta != ruta);
+                }
+                s.filtrar();
+            });
+            return redibujar(h);
+        }
+        ESTADO.with_borrow_mut(|s| s.uso.sumar(&uso));
+        AllowSetForegroundWindow(ASFW_ANY);
+        let _ = hijo(&["--abrir", &uso]);
+        return ocultar(h, false);
     }
     let id = ESTADO.with_borrow_mut(|s| {
         let &Visto::App(i) = s.vistos.get(s.sel)? else { return None };
@@ -792,7 +972,11 @@ unsafe fn abrir_elegida(h: HWND) {
 
 unsafe fn abrir(id: &str) -> bool {
     CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
-    let destino = wide(&if id.contains("://") { id.to_owned() } else { format!("shell:AppsFolder\\{id}") });
+    let destino = wide(&match id.strip_prefix("archivo:") {
+        Some(ruta) => ruta.to_owned(),
+        None if id.contains("://") => id.to_owned(),
+        None => format!("shell:AppsFolder\\{id}"),
+    });
     let mut e: SHELLEXECUTEINFOW = std::mem::zeroed();
     e.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
     e.fMask = SEE_MASK_NOASYNC;
@@ -870,6 +1054,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             });
             redibujar(h);
         }
+        WM_ARCHIVOS => {
+            let l = LEIDOS.lock().ok().and_then(|mut l| l.take());
+            let cambio = ESTADO.with_borrow_mut(|s| match l {
+                Some(l) if s.vista.is_some() => {
+                    s.sumar_archivos(l);
+                    true
+                }
+                _ => false,
+            });
+            if cambio {
+                redibujar(h);
+            }
+        }
         WM_COPYDATA => {
             let Some((kit::LISTA, t)) = kit::recibir(l).filter(|_| w as HWND == enchufe()) else { return 0 };
             let Some((nuevos, motor, nota)) = proyectos::leer(&t) else { return 0 };
@@ -934,6 +1131,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             });
             if cambio {
                 redibujar(h);
+                if ESTADO.with_borrow(|s| s.archivos.is_none()) {
+                    leer_archivos(h);
+                }
             }
         }
         WM_MOUSEMOVE => {
@@ -957,7 +1157,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             let toca = ESTADO.with_borrow_mut(|s| {
                 let (f, en_flecha) = s.fila_en(mx, my)?;
                 s.sel = f;
-                Some(s.proyecto().is_some() && (en_flecha || msg == WM_RBUTTONUP))
+                Some((s.proyecto().is_some() || s.archivo().is_some()) && (en_flecha || msg == WM_RBUTTONUP))
             });
             match toca {
                 Some(true) => ver_acciones(h),
@@ -988,6 +1188,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--indexar") => std::process::exit(indice::indexar(args.get(1).is_some_and(|a| a == "nombres")).is_err() as i32),
+        Some("--archivos") => std::process::exit(archivos::indexar(&args[1..]).is_err() as i32),
         Some("--abrir") => {
             let bien = args.get(1).is_some_and(|id| unsafe { abrir(id) });
             std::process::exit(!bien as i32)
@@ -1086,6 +1287,8 @@ mod pruebas {
             Visto::App(i) => s.apps[*i].nombre.clone(),
             Visto::Proyecto(i) => format!("{} {}", s.proyectos[*i].proyecto, s.proyectos[*i].servicio),
             Visto::Docker => "Docker".into(),
+            Visto::Archivo(i) => s.archivos.as_ref().unwrap().todos[*i].nombre().into(),
+            Visto::Calculo => format!("= {}", s.calculo.as_ref().unwrap().texto),
         };
         s.vistos.iter().map(nombre).collect()
     }
@@ -1122,6 +1325,45 @@ mod pruebas {
         s.motor = Motor::Encendido;
         s.recibir(todos);
         assert_eq!(s.proyecto().unwrap().proyecto, "Tienda");
+    }
+
+    #[test]
+    fn los_archivos_van_despues_de_lo_que_coincide_de_verdad() {
+        let mut s = estado();
+        s.archivos = Some(archivos::pruebas::lista(&["C:\\D\\terminal de buses.pdf", "C:\\D\\Tienda", "C:\\D\\Tienda\\logo tienda.png", "C:\\D\\rosa el jardin.txt"]));
+        assert_eq!(escribe(&mut s, "terminal"), ["Terminal", "terminal de buses.pdf"]);
+        assert_eq!(escribe(&mut s, "te"), ["Terminal"], "con dos letras saldría demasiado");
+        assert_eq!(escribe(&mut s, "tienda")[3..], ["Tienda Base de datos", "Tienda", "logo tienda.png"]);
+        assert!(!escribe(&mut s, "").contains(&"Tienda".into()));
+        s.proyectos.clear();
+        s.motor = Motor::Encendible;
+        assert_eq!(escribe(&mut s, "tienda"), ["Tienda", "logo tienda.png", "Docker"], "una carpeta con ese nombre no oculta Docker");
+        s.archivos = Some(archivos::pruebas::lista(&["C:\\tienda.txt"; 50]));
+        let v = escribe(&mut s, "tienda");
+        assert_eq!((v.len(), v[FILAS - 1].as_str()), (ARCHIVOS + 1, "Docker"));
+    }
+
+    #[test]
+    fn al_llegar_los_archivos_respeta_la_fila_elegida() {
+        let mut s = estado();
+        s.proyectos.clear();
+        escribe(&mut s, "ti");
+        let n = s.vistos.len();
+        assert!(n > 0);
+        let elegida = s.vistos[n - 1];
+        s.mover(n as isize - 1, false);
+        s.sumar_archivos(archivos::pruebas::lista(&["C:\\tira.txt"]));
+        assert_eq!(s.vistos[s.sel], elegida);
+    }
+
+    #[test]
+    fn las_cuentas_van_primero() {
+        let mut s = estado();
+        s.motor = Motor::Encendible;
+        assert_eq!(escribe(&mut s, "15% de 200"), ["= 30"]);
+        assert!(escribe(&mut s, "4000").iter().all(|x| !x.starts_with('=')));
+        escribe(&mut s, "reloj");
+        assert!(s.calculo.is_none());
     }
 
     #[test]
